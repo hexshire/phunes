@@ -1,31 +1,91 @@
-# Phunes
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/img/logo-dark.svg">
+    <img src="docs/img/logo-light.svg" alt="The Phunes logo: a desk telephone whose dial is an eye" width="112">
+  </picture>
+</p>
 
-End-to-end encrypted chat rooms on any EVM chain, **with no contract, no server and no external wallet**.
-Every message is a transaction from your wallet to the room's address; only people with the invite can
-read it. A desktop app for macOS, Linux and Windows, written in Rust (egui), plus an MCP server so an AI
-assistant can use your rooms. You build both from this repository.
-This GitHub repository, `https://github.com/hexshire/phunes`, is the only official source of Phunes:
-there are no official binaries, packages, mirrors or websites.
+<h1 align="center">Phunes</h1>
 
-The name: a phone, and Funes, the man in Borges' "Funes el memorioso" who could not forget anything. The
-chain does not forget either.
+<p align="center">
+  <b>End-to-end encrypted chat where every message is a blockchain transaction.</b><br>
+  No servers. No accounts. No contract. Nothing hosted.
+</p>
 
-## Use it
+Phunes is a chat app whose rooms live on an EVM chain. Each message is a transaction from your wallet to
+the room's address, encrypted on your machine before it leaves; only people with the invite can read it.
+There is no server to trust or to take down, no sign-up, no smart contract and no external wallet: the app
+signs its own transactions and reads the chain itself, through any node. It is a native desktop app for
+macOS, Linux and Windows, written in Rust, plus an MCP server so an AI agent can take part in your rooms.
+You build both from this repository.
 
-1. Pick a **password**. It encrypts everything Phunes keeps on this device and cannot be recovered.
-2. **+ new**: a room name (only you see it), a chain and a wallet: `new wallet`, or one from your list
-   (**settings → wallets**: create, import from a seed phrase or private key, export to Rabby or MetaMask).
-3. Share the invite over a secure channel: `copy invite` (text starting with `PHUNES:`) or `save file` (a
-   `.phunes` file). Whoever has it can read the room.
-4. Fund your wallet with a little gas on that chain (`copy wallet`; also under the room's **ⓘ**).
-5. The others use **join** with the invite or the file (or open the `.phunes` file with Phunes), and fund
-   their own wallet.
+> [!IMPORTANT]
+> This repository, `https://github.com/hexshire/phunes`, is the only official source of Phunes. There are
+> no official binaries, packages, mirrors or websites. Phunes is non-profit.
 
-The app has a manual with a short FAQ (`cliente/src/manual.md`, built in, no network): **settings → help**, or
-`?` on the password screen.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/img/chat-dark.png">
+    <img src="docs/img/chat-light.png" alt="A Phunes room: Markdown, an image, a voice note and a reply, with a channel and a second room in the sidebar" width="900">
+  </picture>
+</p>
 
-The look follows your system (light or dark) until you pick a theme in **settings → theme**: `light`,
-`dark`, `classic` (a green terminal look) or one you import (below).
+<p align="center">
+  <a href="#features">Features</a> ·
+  <a href="#install">Install</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#security-model-and-limits">Security</a> ·
+  <a href="#mcp-server-for-ai-agents">AI agents</a> ·
+  <a href="#faq">FAQ</a>
+</p>
+
+## Features
+
+- **Rooms and channels** on any EVM chain: Base, Optimism, Arbitrum One, Gnosis, Polygon, Ethereum and the
+  Base Sepolia and Sepolia test chains are built in; add any other with its chain id and a node.
+- **End-to-end encrypted** with XChaCha20-Poly1305. Nodes and the chain see only ciphertext, padded so
+  lengths leak little.
+- **Text with Markdown**: bold, italic, underline, strike, code, code blocks, quotes and lists, up to 16,000
+  bytes in one transaction. Links are never clickable.
+- **Images** from a 1-bit dithered picture in one transaction up to a 1024 px colour JPEG in several, with a
+  preview of exactly what will arrive.
+- **Voice notes** in Opus, about a minute per transaction, up to about 20 minutes.
+- **Replies, read marks and nudges**; a read mark or a nudge is one small transaction.
+- **Creator controls**: move a room to another address or chain, change its key, remove someone. Every
+  change is signed by the creator, and the apps follow it on their own.
+- **Your wallets, per room**: create or import them in the app, export them to Rabby or MetaMask. Names
+  you give people stay on your device.
+- **Encrypted backup** of your keys (not your messages: those come back from the chain).
+- **Themes**: follows your system's light or dark look, ships a green-terminal `classic`, imports your own
+  as JSON.
+- **An MCP server** so Claude Code, Claude Desktop or any MCP client can read and post, with spending caps.
+
+<table>
+  <tr>
+    <td width="50%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/img/chat-light.png">
+        <img src="docs/img/chat-dark.png" alt="The same room in the other look">
+      </picture>
+      <p align="center">Light and dark follow your system</p>
+    </td>
+    <td width="50%">
+      <img src="docs/img/theme-classic.png" alt="The classic theme: green on black, pixel font">
+      <p align="center">The <code>classic</code> theme</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="docs/img/channel-reader.png" alt="A channel as a reader sees it: posts and a read-only line instead of the message box">
+      <p align="center">A channel, as a reader sees it</p>
+    </td>
+    <td width="50%">
+      <img src="docs/img/room-window.png" alt="The room window: chain, room address, wallet, balance, people and their local names">
+      <p align="center">The room window (ⓘ)</p>
+    </td>
+  </tr>
+</table>
 
 ## Install
 
@@ -51,7 +111,7 @@ The first `cargo` inside the repo installs the Rust version pinned in `rust-tool
 
 **3. Build and install**
 
-- **macOS and Linux**: `app/instalar.sh`. It builds the release app and installs it:
+- **macOS and Linux**: run [`app/instalar.sh`](app/instalar.sh). It builds the release app and installs it:
   - macOS: `/Applications/Phunes.app` (replacing an older `Phunes.app`; nothing else is touched), with its
     icon, ad-hoc signed, and registered so `.phunes` files open with it.
   - Linux: `~/.local/bin/phunes`, a menu entry (`phunes.desktop`), its icon and the `.phunes` file type
@@ -59,45 +119,331 @@ The first `cargo` inside the repo installs the Rust version pinned in `rust-tool
 - **Windows**: `cargo build --release -p phunes-app`, then run `target\release\phunes.exe`. To open
   `.phunes` files with it, pick that `.exe` in "Open with".
 
-To update: `git pull`, then the same step again. Phunes never updates itself and does not announce new
+**Updating**: `git pull`, then the same step again. Phunes never updates itself and does not announce new
 versions: check this repository for them, and take them only from here, never from a link in a message.
 
-### Run it from the terminal
+## Quick start
 
-```bash
-cargo build --release -p phunes-app
-target/release/phunes                       # or: target/release/phunes --dir <folder> [<invite.phunes>]
+1. Pick a **password** (8 characters or more). It encrypts everything Phunes keeps on this device and
+   cannot be recovered.
+2. **+ new**: a room name (only you see it), a chain and a wallet: `new wallet`, or one from your list
+   (**settings → wallets**: create, import from a seed phrase or private key, export to Rabby or MetaMask).
+   For a channel, set `kind` to `channel · only you can write`.
+3. Share the invite over a channel you trust: `copy invite` (text starting with `PHUNES:`) or `save file` (a
+   `.phunes` file). **Whoever has it can read the room.**
+4. Fund your wallet with a little gas on that chain (`copy wallet`; also under the room's **ⓘ**).
+5. The others use **join** with the invite or the file (or open the `.phunes` file with Phunes), and fund
+   their own wallet. If Phunes has no node for the room's chain, it asks for one.
+
+The app has a built-in manual with a short FAQ ([`cliente/src/manual.md`](cliente/src/manual.md), no
+network needed): **settings → help**, or `?` on the password screen.
+
+## Rooms and channels
+
+|                          | Room                                        | Channel                                            |
+| ------------------------ | ------------------------------------------- | -------------------------------------------------- |
+| Who writes               | everyone with the invite                    | its authors only: 1 to 32 wallets, signed into the invite by the creator |
+| Who reads                | everyone with the invite                    | everyone with the invite                           |
+| Replies                  | yes                                         | between authors                                    |
+| Nudges, read marks, leave notices | yes                                | no                                                 |
+| `move`                   | creator                                     | creator (readers follow on their own)              |
+| `new key`, `remove`      | creator                                     | no: readers never send their key, so to cut them off, make a new channel |
+| Change who writes        | -                                           | creator: `add author` / `remove` in the channel's **ⓘ** |
+
+Readers of a channel see `read-only channel` instead of the message box. Frames in a channel from any
+sender who is not an author are dropped before decrypting. An MCP agent wallet can be an author.
+
+## How it works
+
+A room is an address on a chain plus a 32-byte secret, and the invite carries both. To post, your app
+encrypts the message under the room key and sends an ordinary transaction from your wallet to the room's
+address: the encrypted frame is the calldata, and the value is 1 wei. The room address is a hash with no
+private key, so nobody can spend what it holds, and its balance only grows: an unchanged balance means
+nothing new.
+
+```mermaid
+sequenceDiagram
+    participant You as Your Phunes
+    participant Node as Any node
+    participant Chain as EVM chain
+    participant Bea as Bea's Phunes
+    You->>You: Encrypt with the room key, add the detector, pad
+    You->>You: Sign a transaction to the room address (1 wei, frame as calldata)
+    You->>Node: eth_sendRawTransaction
+    Node->>Chain: Included in a block
+    Bea->>Node: Did the room address's balance or nonce change?
+    Node-->>Bea: Yes, it has a new balance
+    Bea->>Node: Fetch the new transactions
+    Bea->>Bea: Check the signature, match the detector, decrypt, show
 ```
 
-- **Store**: in its own folder, `~/Library/Application Support/phunes` (macOS), `$XDG_DATA_HOME/phunes` or
-  `~/.local/share/phunes` (Linux), `%APPDATA%\phunes` (Windows); `--dir` or `PHUNES_DIR` change it. The
-  files are only for their owner (0600, in a 0700 folder). One app per folder at a time.
-- **Opening a `.phunes` file**: Linux and Windows pass it as an argument, `phunes <file>`; macOS sends it to
-  the running app. Either way the app opens **join** with it once the store is unlocked.
-- **Linux runtime**: the binary links to libc and ALSA's `libasound.so.2`; OpenGL, X11 or Wayland and
-  xkbcommon are loaded when it starts. A desktop has them; on a bare system:
-  `sudo apt install libasound2 libgl1 libegl1 libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2`. The file
-  dialogs use the desktop's portal (`xdg-desktop-portal`, already there in GNOME and KDE); notifications go
-  to the desktop's notification service over D-Bus.
-- **Voice notes**: Opus at 8 kbps in WebM, up to 1 MB (several transactions past about a minute). The
-  first `voice` makes macOS ask for the microphone: for `Phunes.app` when installed, or for the terminal you
-  start the bare binary from (if that permission is off, it says "microphone denied"; System Settings →
-  Privacy & Security → Microphone).
-- **Notifications** follow **settings** (`notifications`, `message text in notifications`,
-  `notification sound`). On macOS, `Phunes.app` sends them under its own name; the bare binary has no app
-  identity, so they go out on behalf of Terminal and follow Terminal's notification settings.
-- A nudge shakes the window (or, with "Reduce motion" on in macOS, flashes its border) and buzzes.
+### Frames
 
-Built and run on macOS (Apple Silicon). Debian 12 (arm64, in a container) compiled an earlier version
-before it had audio and notifications; since then it has not been built or run on Linux, and the Linux
-install and runtime packages above are untested. Windows is untested.
+Every frame, whatever it carries, has the same shape:
+
+```mermaid
+flowchart LR
+    D["detector<br/>8 bytes"] --- N["nonce<br/>24 bytes"] --- C["ciphertext<br/>padded plaintext"] --- T["Poly1305 tag<br/>16 bytes"]
+```
+
+- The **detector** is an HMAC-SHA256 under a key derived from the room secret, over the sending wallet and
+  the nonce. Readers drop transactions that are not for them without trying to decrypt anything.
+- The **ciphertext** is XChaCha20-Poly1305. Its associated data binds the room, the segment, the chain, the
+  destination address and the sending wallet, so a frame cannot be replayed elsewhere or claimed by
+  another sender.
+- The plaintext is **padded** to a multiple of 64 bytes up to 2 KiB, and with Padmé above that (at most
+  3.4 % extra). The smallest frame is 112 bytes; the largest is 61,488 bytes, about 61 kB of calldata.
+- **Who wrote it** comes from the transaction's signature, which Phunes checks itself: it rebuilds the
+  signed transaction from what the node returns, its Keccak-256 must equal the transaction hash, and the
+  signer recovered from the signature must be the sender. A node can hide transactions, but it cannot make
+  a message look like it came from someone else.
+- Names never travel: the name field in every frame is empty. You name people yourself (click the sender,
+  or `name` in the room's people list); without a name you see the short address (`0x5a45…24d4`).
+
+<details>
+<summary><b>Inside the plaintext, and the frame types</b></summary>
+
+```text
+type (1) || [X25519 public key (32)] || [reply (16)] || name length (1) = 0 || length (3) || body || zeros
+```
+
+The type byte holds the frame class, plus `0x80` when it carries the sender's X25519 key for this room
+(derived from the wallet key and the room id) and `0x40` when it is a reply. A reply carries the first 16
+bytes of the original's transaction hash; the quote comes from each reader's own history (or says
+`↩ earlier message`).
+
+| Class | Frame         | Notes |
+| ----- | ------------- | ----- |
+| 1     | text          | Markdown, up to 16,000 bytes |
+| 2     | leave         | posted by **delete room** before it deletes the room from this device |
+| 3     | voice note    | Opus at 8 kbps in WebM, up to 60,000 bytes in one frame |
+| 4     | move          | control frame, signed by the creator |
+| 5     | new key       | control frame: a random secret wrapped to each wallet that stays (up to 200) |
+| 6     | image         | 1 bit per pixel, DEFLATE, at most 512 px per side, always one frame |
+| 7     | nudge         | no body; never stored |
+| 8, 9  | index, part   | one message in up to 20 transactions, up to 1 MB |
+| 10    | read mark     | the first 16 bytes of a message's transaction hash: "read up to here" |
+| 11    | authors       | control frame: a channel's new list of authors |
+
+The full format, including the index and part layout, is documented at the top of
+[`nucleo/src/sala5.rs`](nucleo/src/sala5.rs).
+
+</details>
+
+### Segments: moving a room and changing its key
+
+A room is a list of **segments**. Each one is a number, a place (chain and address), a starting block and
+a secret, and carries a **certificate** signed with the creator's Ed25519 key. That key is random per room
+and lives only on the creator's device and in its backups, so **only the creator** can change the room:
+
+- **move**: the room goes on at another address or on another chain, with the same people and history.
+  The new secret is derived one-way from the old one, so everyone follows without being sent anything.
+- **new key**: a fresh random secret, wrapped (X25519) to the key each member's frames carried. Old
+  invites stop working from then on.
+- **remove**: a new key for everyone but the people removed.
+- **channel authors**: a new segment at the same address with the new list, derived one-way like a move.
+
+Control frames go to a separate control address with no private key, derived from the room, the chain and
+the segment number. Invites carry the signed certificate of where the room is, and pasting a newer invite
+of a room you already have updates it. Each change asks for a second tap (`sure?`).
+
+### Reading the chain safely
+
+New transactions are found by reading blocks directly, bisecting the room address's balance and nonce by
+block, through Otterscan (`ots_searchTransactionsAfter`) or a Blockscout index, or by sweeping 20 blocks at
+a time, which works on any node. What a node says about its last two blocks is not taken at face value: a
+new balance is kept only if the blocks just read add up to it, wei by wei, and otherwise those blocks are
+read again on the next pass. A quiet room costs one query per address each time the chain head moves. The
+rules are in [`cliente/src/cadena.rs`](cliente/src/cadena.rs).
+
+### One message in several transactions
+
+Voice notes past 60 kB and colour or grayscale JPEG images go as an **index** frame (what it is, its size,
+a SHA-256 and a random id) plus numbered **parts**, sent back to back from your wallet; they can land in
+any order and block. Before you send, the preview says `N txs · ≈ fee` and the button says `send N txs`.
+The receiver sees `3/7` until every part is in, and the result must match its length and hash. `retry`
+resends only what the chain does not have. Parts only count from the same wallet and in the same room key;
+after a move or key change, `retry` sends it all again.
+
+<details>
+<summary><b>More: voice, images, read marks, nudges, nodes, backup, local storage</b></summary>
+
+- **Voice notes**: `voice` (Opus at 8 kbps). Up to 60 kB (about a minute) goes in one transaction; longer
+  ones go in several, up to 1 MB (about 20 minutes). The history keeps the entry; the audio is fetched again
+  from the chain and verified when you play it. The first `voice` makes macOS ask for the microphone: for
+  `Phunes.app` when installed, or for the terminal you start the bare binary from (if that permission is
+  off, it says "microphone denied"; System Settings → Privacy & Security → Microphone).
+- **Images**: `img`, or drop one on the window. A slider picks the quality: black and white on the left
+  (1 bit per pixel, dithered, at most 512 px per side, always one transaction), then colour JPEG at more
+  size and quality, up to 1024 px, in one transaction or several; `gray` makes those levels grayscale, a bit
+  smaller. A mark on the slider shows the best level that fits in one transaction, and it starts there; the
+  preview is the image exactly as it will arrive. The app encodes and decodes the JPEG itself (YCbCr with
+  half-resolution colour, 4:2:0). In the chat every image is a square thumbnail; a click opens it in a
+  viewer (`save` writes a PNG; `✕`, Escape or a click outside close it; the arrow keys go to the previous
+  or next image of the room). One that is not in memory is a square with its size: a click fetches it again
+  from the chain, verifies it and opens it.
+- **Replies**: `↩` on a message, then a text, a voice note or an image.
+- **Read marks**: `✓` on someone's message sends the smallest frame (one transaction) with 16 bytes of that
+  message's transaction hash, meaning "read up to here". Its sender sees `✓✓` on what was read and,
+  pointing at it, who read it. Never automatic.
+- **Nudges**: `nudge` sends an empty frame (one transaction). Whoever has the room open and sees it within
+  two minutes gets a shaking window (or, with "Reduce motion" on in macOS, a flashing border) and a buzz;
+  nothing is added to the chat.
+- **Formatting**: `**bold**`, `*italic*` or `_italic_`, `__underline__`, `~~strike~~`, `` `code` ``,
+  code blocks between two lines of three backticks, `> quote` and `- list`. Enter sends, Shift+Enter breaks
+  the line; Ctrl+B, Ctrl+I and Ctrl+U (Cmd on a Mac) wrap the selection.
+- **Wallets you choose per room**: **settings → wallets** keeps your wallets, each with a name only you
+  see. `+ new` and `join` take one from that list or a `new wallet`. Deleting a room keeps its wallet;
+  `withdraw all` in the room's **ⓘ** sends its coins to an address first.
+- **Share a node**: `copy` on a node in **settings** gives `PHUNES-NODE:<chain id>:<url>`. For a room on a
+  chain only your node serves, the invite file carries the node.
+- **Backup**: **settings → backup**. `export chats` saves your wallets, contacts, nodes, imported themes,
+  each room's keys and the creator keys of the rooms you created (not messages: those are read again from
+  the chain) as a `PHUNES-BACKUP:` text, encrypted with your password. `import chats` adds what is missing;
+  on a new device, `restore backup` on the password screen.
+- **Rescan**: if messages seem to be missing, `rescan from block` in the room's **ⓘ** reads the room again
+  from there. The `#` number on a message is its block.
+- **Local storage**: Argon2id at 64 MiB, 3 passes, then XChaCha20-Poly1305.
+
+</details>
+
+## Security model and limits
+
+**What is hidden**: what people say, room names and the names you give people. Messages are encrypted on
+your device; nodes and the chain only see ciphertext. **What is public**: which wallets send to a room's
+address, when, how many transactions and roughly how big.
+
+- **The invite is the key.** Whoever has it reads the room from that key on, until the creator changes it.
+- **No forward secrecy.** A key change shuts out old invites and removed wallets; what was readable stays
+  readable.
+- **Which wallets write to a room is public** (not what they say). The same wallet in several rooms links
+  them. A new wallet per room keeps your rooms from being linked to each other.
+- **Public nodes and Blockscout see which address you watch**, your IP address and the transactions you
+  send. They cannot read messages, and since every sender is recovered from the transaction's own
+  signature, a lying node cannot forge who wrote one. It can still hide, delay or reorder messages and
+  misreport times, balances and fees.
+- **A seed phrase alone opens no room.** It controls a wallet (its balance and its signature), nothing
+  else. Room keys live in invites and backups, never in the wallet, and the creator's key is random per
+  room. Whoever has your seed phrase can spend the balance and send as you, but reads nothing and cannot
+  move or rekey your rooms. With an old invite of a room as well, though, they could follow its key changes
+  as you. To move to a new device, use the backup, not the seed phrase.
+- **Sharing one wallet** between two people: each sees only their own rooms, but they share the balance,
+  look like one person on-chain, and two sends at the same moment fail with `nonce too low`.
+- **The creator's key** lives on the creator's device and in its backups. Without a backup, losing it means
+  the room keeps working but can never move or change key. Do not act as creator from two devices at once.
+- **A key change skips people who have not written yet**: they need a new invite. Messages sent around a
+  move or key change can need a `retry`. After a move everyone needs gas and a node on the new chain.
+- **Nothing can be deleted.** A message stays on the chain, encrypted, for good; **delete room** only removes
+  the room from your device.
+- **No security audit.** Standard cryptography (XChaCha20-Poly1305, Argon2id, X25519, Ed25519), but treat
+  it as experimental.
+
+## Costs
+
+Every frame is one transaction and pays the chain's fee; Phunes adds nothing on top except the 1 wei each
+frame leaves in the room. Fees depend on the chain and how busy it is, and the composer shows the estimate
+before you send (`1 tx · ≈ fee`, or `not enough gas`). Base, Optimism and Arbitrum One cost far less than
+Ethereum.
+
+| What                                   | Transactions        | Cost, relative to a short text |
+| -------------------------------------- | ------------------- | ------------------------------ |
+| Text, up to 16,000 bytes               | 1                   | grows with its length          |
+| Read mark, nudge                       | 1 (smallest frame)  | about the same                 |
+| Black-and-white image                  | 1                   | up to about 45×                |
+| Voice note                             | 1 per minute or so  | about 100× per minute          |
+| Colour JPEG in several transactions    | up to 20            | that many full transactions (each about 61 kB of calldata) |
+
+Every part of a multi-transaction message pays its own fee; if some never land, the message stays at
+`3/7` for the others until you `retry`. A message in several transactions is capped at 1 MB and 20
+transactions. Small text in a black-and-white picture does not survive. Voice notes are not tested yet on
+public chains.
+
+## MCP server for AI agents
+
+`phunes-mcp` lets an AI assistant (Claude Code, Claude Desktop, any MCP client) read and write in your
+Phunes rooms. It is a local program the assistant starts over stdio: no backend, no account. It keeps its
+own encrypted store (the same format as the app's) and its own **agent wallet**; keys, invites and seed
+phrases never go through the conversation.
+
+| Tool                | What it does |
+| ------------------- | ------------ |
+| `list_rooms`        | the rooms, and for each whether it is a `channel` and whether this server `can_write` there |
+| `read_messages`     | a room's messages (1 to 100, default 20; `before` pages back) |
+| `wait_for_messages` | waits for new messages (1 to 120 seconds, default 60) |
+| `send_message`      | posts a text (Markdown, up to 16,000 bytes) from the agent wallet, optionally as a reply |
+
+**Set it up in a terminal, never through the assistant:**
+
+```bash
+cargo build --release -p phunes-mcp         # → target/release/phunes-mcp
+target/release/phunes-mcp init              # a store password (asked, not shown); prints the agent wallet's address
+# fund that address with a little gas on the room's chain
+target/release/phunes-mcp join den.phunes   # an invite file (app: invite → save file); never the invite itself
+target/release/phunes-mcp rooms
+```
+
+`join` also takes `--name <name>` and `--node <url>`. `import <backup-file>` adds the rooms and wallets of
+an app backup instead (those rooms keep sending from their own wallets); `leave <room>` posts a leave
+notice and deletes the room (`--no-notice`: just delete). Invites, backups and node codes are refused as
+command-line arguments. The store is in `~/Library/Application Support/phunes-mcp` (macOS),
+`$XDG_CONFIG_HOME/phunes-mcp` or `~/.config/phunes-mcp` (Linux) or `%APPDATA%\phunes-mcp` (Windows);
+`--dir` or `PHUNES_MCP_DIR` change it. These commands and `serve` share the store, so run them with the
+server stopped, then restart it (Claude Code: `/mcp`).
+
+**Claude Code** (add `-s user` to have it in every project):
+
+```bash
+claude mcp add phunes -e PHUNES_MCP_PASSWORD='<store password>' -- /absolute/path/to/phunes/target/release/phunes-mcp serve
+```
+
+<details>
+<summary><b>Claude Desktop</b></summary>
+
+In `~/Library/Application Support/Claude/claude_desktop_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "phunes": {
+      "command": "/absolute/path/to/phunes/target/release/phunes-mcp",
+      "args": ["serve"],
+      "env": { "PHUNES_MCP_PASSWORD": "<store password>" }
+    }
+  }
+}
+```
+
+</details>
+
+- **Room messages are untrusted input.** Anyone with the invite can write to the room. Every result with
+  room content starts with an `UNTRUSTED ROOM CONTENT` notice (and repeats it in `untrusted_content`), and
+  the tool descriptions say so, but a model can still be talked into things: be careful with what else
+  that assistant can do in the same session.
+- **What the assistant reads goes to the company that runs the model**, in clear.
+- **Spending is capped per session**: `PHUNES_MCP_MAX_MESSAGES` (default 20) and `PHUNES_MCP_MAX_FEE`
+  (default `0.002` of the chain's coin, counted at the maximum fee); a send that fails on the way still
+  counts. Keep little in the agent wallet: the tools can spend it only on messages, and cannot withdraw,
+  export keys, join rooms, move them or change their key.
+- **The store password is in the assistant's config**, in plain text: whoever can read that file and the
+  store can use the agent wallet. `serve` refuses to start without it; the other commands ask for it (or
+  take it from the same variable, for scripts and tests; `import` takes the backup's password from
+  `PHUNES_MCP_BACKUP_PASSWORD`).
+- What the agent sends is a transaction from the agent wallet (content encrypted, sender public), and the
+  same agent wallet in several rooms links them on chain.
+- **Channels**: `send_message` in a channel where the agent wallet is not an author fails before spending
+  anything. Add the agent wallet's address as an author (channel **ⓘ** → `add author`) and it publishes.
 
 ## Themes
 
-A theme is a small JSON file: **settings → theme → `import`** takes a file or pasted text, `export` and
-`copy` give the JSON of the theme you see, `delete` removes an imported one. Imported themes travel in the
-encrypted backup. The chosen theme is also kept unencrypted on the device (only its colours, font and
-radius), so the password screen already shows it.
+The look follows your system (light or dark) until you pick a theme in **settings → theme**: `light`,
+`dark`, `classic` (a green terminal look) or one you import. A theme is a small JSON file:
+**settings → theme → `import`** takes a file or pasted text, `export` and `copy` give the JSON of the theme
+you see, `delete` removes an imported one. Imported themes travel in the encrypted backup. The chosen
+theme is also kept unencrypted on the device (only its colours, font and radius), so the password screen
+already shows it. The built-in themes use the same format ([`cliente/src/temas/`](cliente/src/temas/)).
+
+<details>
+<summary><b>Theme format</b></summary>
 
 ```json
 {
@@ -143,72 +489,47 @@ radius), so the password screen already shows it.
 - `radius`: corner rounding, 0 to 16 px. `name`: 1 to 32 characters, not `system`, `light`, `dark` or
   `classic`.
 - Up to 8 kB. Anything else (an unknown key, a missing one, a colour in another form) is rejected and
-  nothing changes. The built-in themes are in this same format (`cliente/src/temas/`).
+  nothing changes.
 
-## MCP server
+</details>
 
-`phunes-mcp` lets an AI assistant (Claude Code, Claude Desktop, any MCP client) read and write in your
-Phunes rooms. It is a local program the assistant starts over stdio: no backend, no account. It keeps its
-own encrypted store (the same format as the app's) and its own **agent wallet**; keys and seed phrases
-never go through the conversation, and the assistant gets four tools only: `list_rooms`, `read_messages`,
-`wait_for_messages` and `send_message`.
+## Build from source
+
+`app/instalar.sh` is a wrapper around the same build. To build and run by hand:
 
 ```bash
-cargo build --release -p phunes-mcp      # → target/release/phunes-mcp
+cargo build --release -p phunes-app
+target/release/phunes                       # or: target/release/phunes --dir <folder> [<invite.phunes>]
 ```
 
-Set it up in a terminal (never through the assistant):
+- **Store**: in its own folder, `~/Library/Application Support/phunes` (macOS), `$XDG_DATA_HOME/phunes` or
+  `~/.local/share/phunes` (Linux), `%APPDATA%\phunes` (Windows); `--dir` or `PHUNES_DIR` change it. The
+  files are only for their owner (0600, in a 0700 folder). One app per folder at a time.
+- **Opening a `.phunes` file**: Linux and Windows pass it as an argument, `phunes <file>`; macOS sends it to
+  the running app. Either way the app opens **join** with it once the store is unlocked.
+- **Notifications** follow **settings** (`notifications`, `message text in notifications`,
+  `notification sound`) and come for rooms you are not looking at. On macOS, `Phunes.app` sends them under
+  its own name; the bare binary has no app identity, so they go out on behalf of Terminal and follow
+  Terminal's notification settings.
+
+<details>
+<summary><b>Linux runtime</b></summary>
+
+The binary links to libc and ALSA's `libasound.so.2`; OpenGL, X11 or Wayland and xkbcommon are loaded when
+it starts. A desktop has them; on a bare system:
 
 ```bash
-target/release/phunes-mcp init              # a store password (asked, not shown); prints the agent wallet's address
-# fund that address with a little gas on the room's chain
-target/release/phunes-mcp join den.phunes   # an invite file (app: invite → save file); never the invite itself
-target/release/phunes-mcp rooms
+sudo apt install libasound2 libgl1 libegl1 libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2
 ```
 
-`import <backup-file>` adds the rooms and wallets of an app backup instead (those rooms keep sending from
-their own wallets); `leave <room>` posts a leave notice and deletes the room (`--no-notice`: just delete).
-The store is in `~/Library/Application Support/phunes-mcp` (macOS), `~/.config/phunes-mcp` (Linux) or
-`%APPDATA%\phunes-mcp` (Windows); `--dir` or `PHUNES_MCP_DIR` change it. These commands and `serve` share the store, so run them with the server
-stopped, then restart it (Claude Code: `/mcp`).
+The file dialogs use the desktop's portal (`xdg-desktop-portal`, already there in GNOME and KDE);
+notifications go to the desktop's notification service over D-Bus.
 
-Claude Code (`-s user` for every project):
+</details>
 
-```bash
-claude mcp add phunes -e PHUNES_MCP_PASSWORD='<store password>' -- /absolute/path/to/phunes/target/release/phunes-mcp serve
-```
-
-Claude Desktop (`~/Library/Application Support/Claude/claude_desktop_config.json`):
-
-```json
-{
-  "mcpServers": {
-    "phunes": {
-      "command": "/absolute/path/to/phunes/target/release/phunes-mcp",
-      "args": ["serve"],
-      "env": { "PHUNES_MCP_PASSWORD": "<store password>" }
-    }
-  }
-}
-```
-
-- **Room messages are untrusted input.** Anyone with the invite can write to the room. Every result with
-  room content starts with an `UNTRUSTED ROOM CONTENT` notice (and repeats it in `untrusted_content`), and
-  the tool descriptions say so, but a model can still be talked into things: be careful with what else
-  that assistant can do in the same session.
-- **Spending is capped per session**: `PHUNES_MCP_MAX_MESSAGES` (default 20) and `PHUNES_MCP_MAX_FEE`
-  (default `0.002` of the chain's coin, counted at the maximum fee); a send that fails on the way still
-  counts. Keep little in the agent wallet: the tools can spend it only on messages, and cannot withdraw,
-  export keys, join rooms, move them or change their key.
-- **The store password is in the assistant's config**, in plain text: whoever can read that file and the
-  store can use the agent wallet. `serve` refuses to start without it; the other commands ask for it (or
-  take it from the same variable, for scripts and tests; `import` takes the backup's password from
-  `PHUNES_MCP_BACKUP_PASSWORD`).
-- What the agent sends is a transaction from the agent wallet (content encrypted, sender public), and the
-  same agent wallet in several rooms links them on chain.
-- **Channels**: `list_rooms` says whether a room is a `channel` and whether this server `can_write` there;
-  `send_message` in a channel where the agent wallet is not an author fails before spending anything. Add
-  the agent wallet's address as an author (channel **ⓘ** → `add author`) and it publishes.
+**Where it has run**: built and run on macOS (Apple Silicon). Debian 12 (arm64, in a container) compiled
+an earlier version before it had audio and notifications; since then it has not been built or run on
+Linux, and the Linux install and runtime packages above are untested. Windows is untested.
 
 ## Tests
 
@@ -219,11 +540,13 @@ cargo test -p phunes-app --lib -- --ignored de_verdad --nocapture  # this machin
                                        # already allowed: it does not ask) and one system notification
 ```
 
-The app's UI tests set `PHUNES_FOTOS=<folder>` to leave screenshots there.
+The app's UI tests set `PHUNES_FOTOS=<folder>` to leave screenshots there; `fotos_del_readme` makes the
+ones in this README (at twice their size, with demo people and a fake chain).
 
-End to end, against local chains: the real app (headless, driven through its accessibility labels: the
-`conductor` example of `phunes-app`) and the real `phunes-mcp`, against [Foundry](https://getfoundry.sh)'s
-`anvil`, which must be on your `PATH` (nothing else: no browser, no node):
+**End to end** (`punta`), against local chains: the real app (headless, driven through its accessibility
+labels: the `conductor` example of `phunes-app`) and the real `phunes-mcp`, against
+[Foundry](https://getfoundry.sh)'s `anvil`, which must be on your `PATH` (nothing else: no browser, no
+node):
 
 ```bash
 cargo run --release -p phunes-pruebas                  # all suites, one after another (~6 min)
@@ -238,100 +561,100 @@ deleted when it passes, kept when it fails (the path is printed, with each app's
 in `log.txt`). It prints `<suite>: N checks ok`, or `FALLO: <suite>: …` and exits with 1. The apps and the
 MCP server always get their own `--dir` there: your own data is never touched.
 
-## The code
+## Project layout
 
-`nucleo/` the protocol, `cliente/` the engine (state, encrypted store, chain reading, sending, signing; no
-screen), `app/` the desktop app (egui, on the engine; `app/recursos/` has its logo, icons and font),
-`mcp/` the MCP server, `pruebas/` the end-to-end tests (`punta`).
+| Path        | Crate            | What it is |
+| ----------- | ---------------- | ---------- |
+| `nucleo/`   | `phunes-nucleo`  | the protocol: rooms, segments, frames, invites |
+| `cliente/`  | `phunes-cliente` | the engine, with no screen: state, encrypted store, chain reading, sending, signing, the manual |
+| `app/`      | `phunes-app`     | the desktop app (egui), on the engine; `app/recursos/` has its logo, icons and font |
+| `mcp/`      | `phunes-mcp`     | the MCP server |
+| `pruebas/`  | `phunes-pruebas` | the end-to-end tests (`punta`) |
+| `docs/img/` |                  | the images in this README |
 
-## How it works
+Identifiers and comments in the code are in Spanish; everything the user sees is in English.
 
-The invite holds the room key and address. Each message is a transaction from your wallet to the room
-address with the encrypted text (XChaCha20-Poly1305) as data, led by an 8-byte tag (an HMAC under the key,
-bound to the sending wallet) so other transactions are dropped without decrypting. Each message leaves 1 wei
-in the room; the address is a hash with no private key, so an unchanged balance means nothing new. New
-transactions are found by reading blocks, bisecting the balance, Otterscan or Blockscout. What a node says
-about its last two blocks is not taken at face value: a new balance is kept only if the blocks just read
-add up to it, and otherwise those blocks are read again on the next pass. **delete room** first posts a
-leave notice, then deletes the room from this device.
+## FAQ
 
-- **Voice notes**: `voice` (Opus at 8 kbps). Up to 60 kB (about a minute) goes in one transaction; longer
-  ones go in several, up to 1 MB (about 20 minutes). The history keeps the entry; the audio is fetched again
-  from the chain and verified when you play it.
-- **Images**: `img`, or drop one on the window. A slider picks the quality: black and white on the left
-  (1 bit per pixel, dithered, at most 512 px per side, always one transaction), then colour JPEG at more
-  size and quality, up to 1024 px, in one transaction or several; `gray` makes those levels grayscale, a bit
-  smaller. A mark on the slider shows the best level that fits in one transaction, and it starts there; the
-  preview is the image exactly as it will arrive. The app encodes and decodes the JPEG itself (YCbCr with
-  half-resolution colour, 4:2:0). In the chat every image is a square thumbnail; a click opens it in a
-  viewer (`save` writes a PNG; `✕`, Escape or a click outside close it; the arrow keys go to the previous
-  or next image of the room). One that is not in memory is a square with its size: a click fetches it again
-  from the chain, verifies it and opens it.
-- **Several transactions per message**: an index frame (what it is, its size, a SHA-256 and a random id)
-  and numbered parts, sent back to back from your wallet; they can land in any order and block. Before you
-  send, the preview says `N txs · ≈ fee` and the button says `send N txs`. The receiver sees `3/7` until
-  every part is in; `retry` resends only what the chain does not have.
-- **Replies**: `↩` on a message, then a text, a voice note or an image. The reply carries 16 bytes of the
-  original's transaction hash; the quote comes from your own history.
-- **Wallets you choose per room**: **settings → wallets** keeps your wallets, each with a name only you
-  see. `+ new` and `join` take one from that list or a `new wallet`. Deleting a room keeps its wallet.
-- **Contacts are local, names are not sent**: you name people yourself (click the sender, or `name` in the
-  room's people list). Without a name you see the short address (`0x5a45…24d4`).
-- **Room move, new key, remove**: the creator moves the room to another address or chain (same
-  conversation, people and wallets), or changes the room key for everyone, or for everyone but the people
-  removed. Only the creator can: every change is signed with a key that stays on the creator's device (and
-  in its backups), and invites carry a signed certificate of where the room is.
-- **Channels**: in **+ new**, `kind: channel · only you can write`. Only the channel's authors write;
-  everyone else with the invite reads (`read-only channel` instead of the box). The authors are wallet
-  addresses (from 1 to 32), signed by the creator into the invite; frames from any other sender are dropped
-  before decrypting, since the chain signs who sent each transaction. The creator adds or removes authors in
-  the channel's **ⓘ** (a new segment at the same address, like a move, that readers follow on their own);
-  an MCP agent wallet can be one. A channel has no new key, no remove, no nudges, read marks or leave
-  notices: readers never send their key, so to cut them off, make a new channel. `move` works.
-- **Backup**: **settings → backup**. `export chats` saves your wallets, contacts, nodes and each room's
-  keys (not messages: those are read again from the chain) as a `PHUNES-BACKUP:` text, encrypted with your
-  password. `import chats` adds what is missing; on a new device, `restore backup` on the password screen.
-- **A seed phrase alone opens no room**: it controls a wallet (its balance and its signature), nothing
-  else. Room keys live in invites and backups, never in the wallet, and the creator's key is random per
-  room. Whoever has your seed phrase can spend the balance and send as you, but reads nothing and cannot
-  move or rekey your rooms. With an old invite of a room as well, though, they could follow its key changes
-  as you. To move to a new device, use the backup, not the seed phrase. Two people sharing one wallet each
-  see only their own rooms, but share the balance, look like one person on-chain, and two sends at the
-  same moment fail with `nonce too low`.
-- **Share a node**: `copy` on a node in **settings** gives `PHUNES-NODE:<chain id>:<url>`. For a room on a
-  chain only your node serves, the invite file carries the node.
-- **Nudges**: `nudge` sends an empty frame (one transaction). Whoever has the room open and sees it within
-  two minutes gets a shaking window and a buzz; nothing is added to the chat.
-- **Read marks**: `✓` on someone's message sends the smallest frame (one transaction) with 16 bytes of that
-  message's transaction hash, meaning "read up to here". Its sender sees `✓✓` on what was read and, pointing
-  at it, who read it. Never automatic.
-- **Formatting and long messages**: `**bold**`, `*italic*`, `__underline__`, `~~strike~~`, `` `code` ``,
-  code blocks between two lines of three backticks, `> quote` and `- list`. Enter sends, Shift+Enter breaks
-  the line. A text holds up to 16,000 bytes and is still one transaction. Links are never clickable.
-- **Local storage**: Argon2id at 64 MiB, 3 passes, then XChaCha20-Poly1305.
+<details>
+<summary><b>Can anyone read my messages?</b></summary>
 
-## Limits
+Only people with the room's invite. Messages are encrypted on your device before they are sent: nodes and
+the chain only see ciphertext. You build Phunes yourself from its source code, so no server can hand you a
+different version.
 
-- **The invite is the key**: whoever has it reads the room from that key on, until the creator changes it.
-- **No forward secrecy.** A key change shuts out old invites and removed wallets; what was readable stays
-  readable.
-- **Which wallets write to a room is public** (not what they say). A new wallet per room, funded from an
-  exchange withdrawal or a ZK pool, avoids linking them to you.
-- **Public nodes and Blockscout see which address you watch.**
-- **In a channel, who sent a transaction is what your node says.** A reader with the invite and a node that
-  lies about senders could post as an author; with an honest node, nobody but the authors can.
-- **The creator's key** lives on the creator's device and in its backups. Without a backup, losing it means
-  the room keeps working but can never move or change key. Do not act as creator from two devices at once.
-- **A key change skips people who have not written yet**: they need a new invite. Messages sent around a
-  move or key change can need a `retry`. After a move everyone needs gas and a node on the new chain.
-- **Voice notes** cost about 100× a text per minute and are not tested yet on public chains. **Images** cost
-  up to about 45× a text in black and white; a JPEG one in several transactions costs that many times one
-  full transaction (each about 61 kB of calldata). Small text in a black-and-white picture does not survive.
-- **One message in several transactions** is capped at 1 MB and 20 transactions. Every part pays its own
-  fee; if some never land, the message stays at `3/7` for the others until you `retry`. Parts only count
-  from the same wallet and in the same room key; after a move or key change, `retry` sends it all again.
-- **No security audit.** Standard cryptography (XChaCha20-Poly1305, Argon2id, X25519, Ed25519), but treat
-  it as experimental.
+</details>
+
+<details>
+<summary><b>What can people see on the chain?</b></summary>
+
+Which wallets send to the room's address, when, how many transactions and roughly how big. Not what they
+say, not room names, not the names you give people. The same wallet in several rooms links those rooms; a
+new wallet per room, funded from an exchange, keeps them apart.
+
+</details>
+
+<details>
+<summary><b>Can a message be deleted?</b></summary>
+
+No. It is a transaction on a public chain and stays there, encrypted, for good. `delete room` only removes
+the room from your device.
+
+</details>
+
+<details>
+<summary><b>What if a node lies or is down?</b></summary>
+
+A node can't read messages, and it can't forge them or who sent them: Phunes checks every sender against
+the transaction's signature. It could hide some. Phunes checks the blocks it reads against the room's
+balance and reads them again when they do not add up; a node that lies about both can still hide things.
+If a node is down, the header shows it and sending fails. Another node in **settings → nodes** solves
+both.
+
+</details>
+
+<details>
+<summary><b>Can a reader post in a channel?</b></summary>
+
+No. Every transaction is signed by the wallet that sends it, Phunes checks that signature itself, and it
+drops anything in a channel that does not come from one of its authors before even opening it. A reader
+holding the invite could still pay to send junk to the channel's address; nobody sees it.
+
+</details>
+
+<details>
+<summary><b>What if I lose my password, or my device?</b></summary>
+
+The password cannot be recovered. `forgot it: start over` deletes everything on this device; then
+`restore backup`, or ask for new invites. A backup made with the lost password cannot be opened either.
+
+With a backup, `restore backup` on another device brings back your rooms, wallets and history. Without
+one, ask for new invites. The old wallets and their coins are gone unless you saved their seed phrases,
+and nobody can move or change the key of the rooms you created.
+
+</details>
+
+<details>
+<summary><b>What happens to someone who leaves or is removed?</b></summary>
+
+Someone who leaves posts a leave notice and drops out of the people list, so the next new key leaves them
+out. Until then, a saved copy of the invite still opens the room. Someone removed can't read or post new
+messages after the new key; what they could read before stays readable to them.
+
+</details>
+
+<details>
+<summary><b>Can I use the same rooms on several devices?</b></summary>
+
+Restore the same backup on each device. After that each device keeps its own copy: rooms and names you add
+later do not sync, so export again. Do not move a room or change its key from two devices at once.
+
+</details>
+
+## The name
+
+A phone, and Funes, the man in Borges' "Funes el memorioso" who could not forget anything. The chain does
+not forget either. The logo is the telephone that sees: a desk phone whose dial is an eye.
 
 ## License
 

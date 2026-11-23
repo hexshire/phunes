@@ -348,7 +348,60 @@ pub struct TxFalsa {
     pub datos: Vec<u8>,
     pub hash: String,
     pub revirtio: bool,
+    /// La tx firmada, como viajó: de acá salen los campos (y la firma) que da el nodo.
+    pub crudo: Vec<u8>,
 }
+
+impl TxFalsa {
+    /// Una tx de verdad de la wallet de `clave` (1 wei a `para`, con esos datos), sin minar.
+    pub fn firmada(clave: &[u8; 32], chain_id: u64, nonce: u64, para: [u8; 20], datos: Vec<u8>) -> TxFalsa {
+        let tx = crate::tx::Tx { chain_id, nonce, prioridad: 1_000_000, max_fee: 2_000_000_000, gas: 100_000, to: para, valor: 1, datos: datos.clone() };
+        let crudo = tx.firmar(clave).expect("clave de prueba");
+        let de = Wallet::desde_clave(clave).expect("clave de prueba").direccion;
+        TxFalsa { bloque: None, indice: 0, de, para, datos, hash: format!("0x{}", hex::encode(Keccak256::digest(&crudo))), revirtio: false, crudo }
+    }
+}
+
+/// Los campos de una tx tipo 2 como los da un nodo (anvil, geth), a partir de la tx firmada.
+pub fn json_1559(crudo: &[u8]) -> Value {
+    let (items, resto) = rlp_lista(&crudo[1..]).unwrap();
+    assert!(crudo[0] == 2 && resto.is_empty() && items.len() == 12);
+    let q = |b: &[u8]| format!("0x{}", if b.is_empty() { "0".into() } else { hex::encode(b).trim_start_matches('0').to_string() });
+    let h = |b: &[u8]| format!("0x{}", hex::encode(b));
+    json!({
+        "type": "0x2", "chainId": q(&items[0]), "nonce": q(&items[1]), "maxPriorityFeePerGas": q(&items[2]),
+        "maxFeePerGas": q(&items[3]), "gas": q(&items[4]), "to": h(&items[5]), "value": q(&items[6]),
+        "input": h(&items[7]), "accessList": [], "yParity": q(&items[9]), "v": q(&items[9]),
+        "r": q(&items[10]), "s": q(&items[11]), "hash": h(&Keccak256::digest(crudo)),
+    })
+}
+
+/// Una lista RLP de cadenas (la de acceso, vacía, sale como cadena vacía): (items, lo que sobra).
+fn rlp_lista(b: &[u8]) -> Option<(Vec<Vec<u8>>, &[u8])> {
+    let largo = |b: &[u8], corto: u8, largo_: u8| -> Option<(usize, usize)> {
+        let p = *b.first()?;
+        if p <= largo_ {
+            Some((1, usize::from(p - corto)))
+        } else {
+            let n = usize::from(p - largo_);
+            Some((1 + n, b.get(1..1 + n)?.iter().fold(0usize, |a, x| a * 256 + usize::from(*x))))
+        }
+    };
+    let (cab, n) = largo(b, 0xc0, 0xf7)?;
+    let (mut cuerpo, resto) = (b.get(cab..cab + n)?, &b[cab + n..]);
+    let mut items = vec![];
+    while let Some(&p) = cuerpo.first() {
+        let (cab, n) = match p {
+            0..=0x7f => (0, 1),
+            0x80..=0xbf => largo(cuerpo, 0x80, 0xb7)?,
+            _ => largo(cuerpo, 0xc0, 0xf7)?,
+        };
+        items.push(if p >= 0xc0 { vec![] } else { cuerpo.get(cab..cab + n)?.to_vec() });
+        cuerpo = &cuerpo[cab + n..];
+    }
+    Some((items, resto))
+}
+
 
 /// Una cadena con su único nodo (de archivo: sabe el saldo en cualquier bloque).
 #[derive(Default)]
@@ -373,6 +426,8 @@ pub struct Cadena {
     pub revierte: bool,
     /// Como anvil mientras mina: "el saldo en la cabeza" sale con el estado del bloque siguiente.
     pub adelanta: bool,
+    /// El nodo miente sobre quién mandó estas tx (hash → el `from` que dice).
+    pub falsos: HashMap<String, [u8; 20]>,
     pub pedidos: Vec<(String, Value)>,
     estimado: Option<Value>,
 }
@@ -392,8 +447,13 @@ impl Cadena {
     }
 
     fn json(&self, t: &TxFalsa) -> Value {
-        json!({ "hash": t.hash, "from": hex_dir(&t.de), "to": hex_dir(&t.para), "input": format!("0x{}", hex::encode(&t.datos)),
-                "value": "0x1", "transactionIndex": q(t.indice), "blockNumber": t.bloque.map(q) })
+        let mut v = json_1559(&t.crudo);
+        // Lo que dice el nodo: si una prueba le cambió los datos, miente (la firma es de los de antes).
+        v["input"] = json!(format!("0x{}", hex::encode(&t.datos)));
+        v["from"] = json!(hex_dir(self.falsos.get(&t.hash).unwrap_or(&t.de)));
+        v["transactionIndex"] = json!(q(t.indice));
+        v["blockNumber"] = json!(t.bloque.map(q));
+        v
     }
 
     fn por_hash(&self, v: &Value) -> Option<&TxFalsa> {
@@ -450,8 +510,9 @@ impl Cadena {
             "eth_sendRawTransaction" => {
                 // Lo que se manda es lo último que se estimó (así no hace falta decodificar la tx).
                 let e = self.estimado.take().ok_or("nothing was estimated")?;
-                let hash = format!("0x{}", hex::encode(Keccak256::digest(hex_datos(&p[0]))));
-                let tx = TxFalsa { bloque: None, indice: 0, de: dir(&e["from"]), para: dir(&e["to"]), datos: hex_datos(&e["data"]), hash: hash.clone(), revirtio: self.revierte };
+                let crudo = hex_datos(&p[0]);
+                let hash = format!("0x{}", hex::encode(Keccak256::digest(&crudo)));
+                let tx = TxFalsa { bloque: None, indice: 0, de: dir(&e["from"]), para: dir(&e["to"]), datos: hex_datos(&e["data"]), hash: hash.clone(), revirtio: self.revierte, crudo };
                 self.txs.push(tx);
                 Ok(json!(hash))
             }
@@ -529,8 +590,9 @@ pub fn avanzar(id: u64, n: u64) {
 pub fn llega(id: u64, d: &Despacho) -> String {
     let mut c = cadena(id);
     c.cabeza += 1;
-    let hash = format!("0x{:064x}", c.txs.len() as u64 + 0xabc000);
-    let tx = TxFalsa { bloque: Some(c.cabeza), indice: 0, de: d.de, para: d.para, datos: d.datos.clone(), hash: hash.clone(), revirtio: false };
+    let nonce = c.txs.iter().filter(|t| t.de == d.de).count() as u64;
+    let tx = TxFalsa { bloque: Some(c.cabeza), ..TxFalsa::firmada(&d.clave, d.chain_id, nonce, d.para, d.datos.clone()) };
+    let hash = tx.hash.clone();
     c.txs.push(tx);
     hash
 }
@@ -643,18 +705,26 @@ impl Otro {
     pub fn lee(&mut self) -> Paso {
         let c = self.m.ver(self.id).unwrap().tramo().unwrap().lugar.chain_id;
         let (cabeza, t, l) = (cadena(c).cabeza, ahora(), self.m.lector(c).unwrap());
-        let revisar = |p: &Pedido| esperar(cadena::revisar(&l, None, &p.lectura(), cabeza, f64::MAX));
+        let revisar = |m: &Modelo, p: &Pedido| {
+            let detector = m.detector(self.id, p);
+            let detecta = |de: &[u8; 20], datos: &[u8]| detector.as_ref().is_some_and(|d| d.detecta(de, datos));
+            esperar(cadena::revisar(&l, None, &p.lectura(), cabeza, f64::MAX, &detecta))
+        };
         self.m.red_arriba(c, cabeza, t);
         match self.m.pedido_control(self.id, cabeza) {
             Some(p) => {
-                self.m.aplicar_control(self.id, &p, revisar(&p), cabeza, t);
+                let r = revisar(&self.m, &p);
+                self.m.aplicar_control(self.id, &p, r, cabeza, t);
             }
             None => {
                 self.m.marcar_al_dia(self.id, cabeza, t);
             }
         }
         match self.m.pedido_contenido(self.id, cabeza).filter(|p| p.cadena == c) {
-            Some(p) => self.m.aplicar_contenido(self.id, &p, revisar(&p), cabeza, t),
+            Some(p) => {
+                let r = revisar(&self.m, &p);
+                self.m.aplicar_contenido(self.id, &p, r, cabeza, t)
+            }
             None => Paso::default(),
         }
     }

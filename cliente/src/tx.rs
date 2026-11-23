@@ -15,7 +15,7 @@ pub struct Tx {
     pub datos: Vec<u8>,
 }
 
-fn sin_ceros(b: &[u8]) -> &[u8] {
+pub(crate) fn sin_ceros(b: &[u8]) -> &[u8] {
     let i = b.iter().position(|x| *x != 0).unwrap_or(b.len());
     &b[i..]
 }
@@ -31,7 +31,7 @@ fn largo(prefijo_corto: u8, prefijo_largo: u8, n: usize, out: &mut Vec<u8>) {
     }
 }
 
-fn bytes(b: &[u8], out: &mut Vec<u8>) {
+pub(crate) fn bytes(b: &[u8], out: &mut Vec<u8>) {
     if b.len() == 1 && b[0] < 0x80 {
         out.push(b[0]);
     } else {
@@ -40,11 +40,11 @@ fn bytes(b: &[u8], out: &mut Vec<u8>) {
     }
 }
 
-fn numero(n: u128, out: &mut Vec<u8>) {
+pub(crate) fn numero(n: u128, out: &mut Vec<u8>) {
     bytes(sin_ceros(&n.to_be_bytes()), out);
 }
 
-fn lista(contenido: &[u8], out: &mut Vec<u8>) {
+pub(crate) fn lista(contenido: &[u8], out: &mut Vec<u8>) {
     largo(0xc0, 0xf7, contenido.len(), out);
     out.extend_from_slice(contenido);
 }

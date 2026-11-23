@@ -6,6 +6,9 @@
 //! lo que hace anvil si el pedido le llega mientras mina, y lo que hacen los nodos públicos detrás de una
 //! URL (cada pedido a un nodo a distinta altura). Sobre lo que ya quedó atrás no miente: así dice el
 //! lector (`cliente/src/cadena.rs`) que se portan los nodos, y no tiene que perder ni repetir nada.
+//!
+//! El de `remitente` (`Proxy::reescribe`) no miente con las huellas: dice que las tx de una wallet las
+//! mandó otra (cambia el `from` en todo lo que contesta). El lector tiene que darse cuenta por la firma.
 
 use std::io::BufReader;
 use std::net::{TcpListener, TcpStream};
@@ -28,6 +31,17 @@ pub struct Cuentas {
     /// …y con otro valor que el del bloque pedido (las que hacen daño si el lector les cree).
     pub distintas: AtomicU64,
     pub pedidos: AtomicU64,
+    /// Transacciones contestadas con otro `from` (`Proxy::reescribe`).
+    pub reescritas: AtomicU64,
+}
+
+/// Cómo miente.
+#[derive(Clone)]
+struct Modo {
+    /// En una de cada tantas huellas de la punta.
+    cada: Option<u64>,
+    /// El `from` de las tx de la primera wallet (en minúsculas) pasa a ser la segunda.
+    reescribe: Option<(String, String)>,
 }
 
 pub struct Proxy {
@@ -40,6 +54,16 @@ impl Proxy {
     /// Un nodo en un puerto libre que habla con el anvil de `destino`. Miente en una de cada `cada`
     /// huellas de la punta.
     pub fn nuevo(destino: u16, cada: u64) -> R<Proxy> {
+        Self::con(destino, Modo { cada: Some(cada), reescribe: None })
+    }
+
+    /// Un nodo que contesta todo como el anvil de `destino`, salvo que las tx que mandó `de` dicen
+    /// venir de `a`.
+    pub fn reescribe(destino: u16, de: &str, a: &str) -> R<Proxy> {
+        Self::con(destino, Modo { cada: None, reescribe: Some((de.to_lowercase(), a.to_string())) })
+    }
+
+    fn con(destino: u16, modo: Modo) -> R<Proxy> {
         let puerto = puerto_libre()?;
         let l = TcpListener::bind(("127.0.0.1", puerto)).map_err(|e| e.to_string())?;
         l.set_nonblocking(true).map_err(|e| e.to_string())?;
@@ -50,9 +74,9 @@ impl Proxy {
             while !f.load(Ordering::SeqCst) {
                 match l.accept() {
                     Ok((s, _)) => {
-                        let (c, f) = (c.clone(), f.clone());
+                        let (c, f, modo) = (c.clone(), f.clone(), modo.clone());
                         let _ = s.set_nonblocking(false);
-                        std::thread::spawn(move || atender(s, destino, cada, &c, &f));
+                        std::thread::spawn(move || atender(s, destino, &modo, &c, &f));
                     }
                     Err(_) => std::thread::sleep(Duration::from_millis(5)),
                 }
@@ -68,7 +92,7 @@ impl Drop for Proxy {
     }
 }
 
-fn atender(s: TcpStream, destino: u16, cada: u64, c: &Cuentas, fin: &AtomicBool) {
+fn atender(s: TcpStream, destino: u16, modo: &Modo, c: &Cuentas, fin: &AtomicBool) {
     let _ = s.set_read_timeout(Some(Duration::from_secs(120)));
     let Ok(mut w) = s.try_clone() else { return };
     let mut r = BufReader::new(s);
@@ -79,8 +103,8 @@ fn atender(s: TcpStream, destino: u16, cada: u64, c: &Cuentas, fin: &AtomicBool)
         };
         let pedido: Value = serde_json::from_slice(&m.cuerpo).unwrap_or(Value::Null);
         let respuesta = match &pedido {
-            Value::Array(v) => Value::Array(v.iter().map(|p| uno(p, destino, cada, c)).collect()),
-            p => uno(p, destino, cada, c),
+            Value::Array(v) => Value::Array(v.iter().map(|p| uno(p, destino, modo, c)).collect()),
+            p => uno(p, destino, modo, c),
         };
         if http::responder(&mut w, respuesta.to_string().as_bytes()).is_err() {
             return;
@@ -91,11 +115,38 @@ fn atender(s: TcpStream, destino: u16, cada: u64, c: &Cuentas, fin: &AtomicBool)
     }
 }
 
+/// Cambia el `from` de cada tx (un objeto con `hash` o `transactionHash`) de `de` por `a`, en todo lo
+/// que contestó el anvil: bloques, una tx por su hash, Otterscan, recibos.
+fn reescribir(v: &mut Value, de: &str, a: &str, c: &Cuentas) {
+    match v {
+        Value::Object(o) => {
+            let es_tx = o.contains_key("hash") || o.contains_key("transactionHash");
+            if es_tx && o.get("from").and_then(Value::as_str).is_some_and(|f| f.to_lowercase() == de) {
+                o.insert("from".into(), json!(a));
+                c.reescritas.fetch_add(1, Ordering::Relaxed);
+            }
+            o.values_mut().for_each(|x| reescribir(x, de, a, c));
+        }
+        Value::Array(x) => x.iter_mut().for_each(|x| reescribir(x, de, a, c)),
+        _ => {}
+    }
+}
+
 /// Un pedido JSON-RPC: pasado tal cual, o la mentira.
-fn uno(p: &Value, destino: u16, cada: u64, c: &Cuentas) -> Value {
+fn uno(p: &Value, destino: u16, modo: &Modo, c: &Cuentas) -> Value {
     c.pedidos.fetch_add(1, Ordering::Relaxed);
     let metodo = p["method"].as_str().unwrap_or_default();
     let cabeza = || http::rpc(destino, "eth_blockNumber", json!([])).ok().and_then(|v| crate::numero(&v)).unwrap_or(0);
+    if let Some((de, a)) = &modo.reescribe {
+        let mut r = http::post(destino, p).unwrap_or_else(|e| json!({ "jsonrpc": "2.0", "id": p["id"], "error": { "code": -32000, "message": e } }));
+        if let Some(x) = r.get_mut("result") {
+            reescribir(x, de, a, c);
+        }
+        return r;
+    }
+    let Some(cada) = modo.cada else {
+        return http::post(destino, p).unwrap_or_else(|e| json!({ "jsonrpc": "2.0", "id": p["id"], "error": { "code": -32000, "message": e } }));
+    };
     if matches!(metodo, "eth_getBalance" | "eth_getTransactionCount")
         && let Some(n) = crate::numero(&p["params"][1])
         && n + 1 >= cabeza()

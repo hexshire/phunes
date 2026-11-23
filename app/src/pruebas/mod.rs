@@ -4,6 +4,7 @@
 
 mod canal;
 mod pantalla;
+mod readme;
 mod sonido;
 
 use std::cell::RefCell;

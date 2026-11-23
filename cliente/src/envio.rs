@@ -474,6 +474,7 @@ mod pruebas {
     use super::*;
     use crate::banco::{self, ANVIL, MUCHO, OTRA, billetera, cadena as nodo};
     use crate::cadena::{Carta, Revision};
+    use crate::remitente::Prueba;
     use crate::modelo::{CAMBIO, Entrada, Estado, REVIRTIO, SIN_CONFIRMAR};
     use crate::motor::{self, enviar_audio, enviar_imagen, enviar_texto};
     use crate::banco::simulacro::{self, esperar};
@@ -1050,10 +1051,10 @@ mod pruebas {
                 con(|m| {
                     m.red_arriba(ANVIL, cabeza, ahora());
                     let p = m.pedido_control(id, cabeza).unwrap();
-                    let carta = Carta { de: clave.de, datos: clave.datos.clone(), bloque: cabeza, indice: 0, tx: "0xc1".into(), hora: 0 };
-                    m.aplicar_control(id, &p, Ok(Revision { hasta: cabeza, firme: cabeza, huella: None, cartas: vec![carta] }), cabeza, ahora());
+                    let carta = Carta { de: clave.de, datos: clave.datos.clone(), bloque: cabeza, indice: 0, tx: "0xc1".into(), hora: 0, prueba: Prueba::Falta };
+                    m.aplicar_control(id, &p, Ok(Revision { hasta: cabeza, firme: cabeza, huella: None, cartas: vec![carta], falsas: vec![] }), cabeza, ahora());
                     let p = m.pedido_contenido(id, cabeza).unwrap();
-                    m.aplicar_contenido(id, &p, Ok(Revision { hasta: p.hasta, firme: p.hasta, huella: None, cartas: vec![] }), cabeza, ahora());
+                    m.aplicar_contenido(id, &p, Ok(Revision { hasta: p.hasta, firme: p.hasta, huella: None, cartas: vec![], falsas: vec![] }), cabeza, ahora());
                 });
                 assert_eq!(con(|m| m.ver(id).unwrap().en), 1);
                 assert_eq!(entrada(id, "tarde").error.as_deref(), Some(CAMBIO));

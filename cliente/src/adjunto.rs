@@ -314,12 +314,18 @@ mod pruebas {
         assert_eq!(esperar(traer_nota(id, &e)), Ok(nota.clone()));
         assert_eq!(metodos(antes), ["eth_getTransactionByHash", "eth_getBlockByNumber"]);
         nodo(ANVIL).fallas.clear();
-        // Un nodo que da otra nota (de la misma persona, a la misma sala) bajo ese hash.
+        // Un nodo que da otra nota (de la misma persona, a la misma sala) bajo ese hash: la firma de la tx
+        // es de los datos de verdad.
         let otra = ana.manda(Carga::Audio { codec: 1, ds: 30 }, Some(&[0xcd; 700]));
         let ajeno = del_nodo(&otra).2;
         let propio = std::mem::replace(&mut nodo(ANVIL).txs[0].datos, ajeno);
-        assert_eq!(esperar(traer_nota(id, &e)), Err(SIN_AUDIO.to_string()));
+        assert_eq!(esperar(traer_nota(id, &e)), Err(cadena::FALSA.to_string()));
         nodo(ANVIL).txs[0].datos = propio;
+        // …o la tx de verdad, con otro remitente.
+        let h = nodo(ANVIL).txs[0].hash.clone();
+        nodo(ANVIL).falsos.insert(h, [0x42; 20]);
+        assert_eq!(esperar(traer_nota(id, &e)), Err(cadena::FALSA.to_string()));
+        nodo(ANVIL).falsos.clear();
         assert!(esperar(traer_nota(id, &e)).is_ok());
         // El nodo no contesta; la entrada no tiene tx; la sala ya no está.
         nodo(ANVIL).caida = Some("timeout".into());

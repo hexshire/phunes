@@ -220,7 +220,9 @@ No. It is a transaction on a public chain and stays there, encrypted, for good. 
 
 ### What if a node lies or is down?
 
-A node can't read or forge messages, but it could hide some. Phunes checks the blocks it reads against the room's balance and reads them again when they do not add up; a node that lies about both can still hide things. If a node is down, the header shows it and sending fails. Another node in **settings → nodes** solves both.
+A node can't read or forge messages: Phunes takes each sender from the transaction's own signature, not from the node, and drops what doesn't match (`node sent a forged transaction: ignored`).
+
+A node could still hide or delay messages, or misreport when they were sent. Phunes checks the blocks it reads against the room's balance and reads them again when they do not add up; a node that lies about both can still hide things. If a node is down, the header shows it and sending fails. Another node in **settings → nodes** solves both.
 
 ### Is there forward secrecy?
 

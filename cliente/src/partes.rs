@@ -177,11 +177,12 @@ mod pruebas {
         let antes = nodo(ANVIL).pedidos.len();
         assert_eq!(esperar(traer(id, &e, "no")), Ok(otra.clone()));
         assert_eq!(nodo(ANVIL).pedidos[antes..].iter().filter(|p| p.0 == "eth_getTransactionByHash").count(), 3);
-        // Un nodo que miente en una parte (otra parte de ana, de otro adjunto, bajo ese hash): no es ella.
+        // Un nodo que miente en una parte (otra parte de ana, de otro adjunto, bajo ese hash): no es ella
+        // (no son los datos que firmó).
         let parte_ajena = d[1].datos.clone();
         let i2 = nodo(ANVIL).txs.iter().position(|t| Some(&t.hash) == e.partes.as_ref().unwrap().piezas[2].tx.as_ref()).unwrap();
         let propia = std::mem::replace(&mut nodo(ANVIL).txs[i2].datos, parte_ajena);
-        assert_eq!(esperar(traer(id, &e, "no")), Err("no".to_string()));
+        assert_eq!(esperar(traer(id, &e, "no")), Err(crate::cadena::FALSA.to_string()));
         nodo(ANVIL).txs[i2].datos = propia;
         // A una entrada a la que le falta un marco no se le pide nada.
         let mut incompleta = e.clone();

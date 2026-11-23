@@ -669,8 +669,35 @@ fn asociados(id_sala: &[u8; 16], n: u32, para: &Lugar, de: &[u8; 20]) -> Vec<u8>
 }
 
 fn detector(secreto: &[u8; 32], id_sala: &[u8; 16], n: u32, de: &[u8; 20], nonce: &[u8]) -> Hmac<Sha256> {
-    let k: Zeroizing<[u8; 32]> = derivar(secreto, b"/detector", id_sala, n);
-    <Hmac<Sha256> as Mac>::new_from_slice(&k[..]).expect("HMAC acepta cualquier largo").chain_update(de).chain_update(nonce)
+    Detector::de(secreto, id_sala, n).hmac(de, nonce)
+}
+
+/// La clave del detector de un tramo (C3, K2), aparte: para que quien lee descarte sin descifrar lo que
+/// no es un marco de ese tramo para el remitente que dice la cadena, antes de hacer algo más caro.
+pub struct Detector {
+    k: Zeroizing<[u8; 32]>,
+}
+
+impl Detector {
+    fn de(secreto: &[u8; 32], id_sala: &[u8; 16], n: u32) -> Self {
+        Detector { k: derivar(secreto, b"/detector", id_sala, n) }
+    }
+
+    fn hmac(&self, de: &[u8; 20], nonce: &[u8]) -> Hmac<Sha256> {
+        <Hmac<Sha256> as Mac>::new_from_slice(&self.k[..]).expect("HMAC acepta cualquier largo").chain_update(de).chain_update(nonce)
+    }
+
+    /// ¿Los datos tienen el largo de un marco v5 y el detector de este tramo para `de`?
+    pub fn detecta(&self, de: &[u8; 20], datos: &[u8]) -> bool {
+        if datos.len() < MIN_DATOS || datos.len() > MAX_DATOS {
+            return false;
+        }
+        let mut c = Cursor(datos);
+        let (Some(det), Some(nonce)) = (c.tomar(DETECTOR), c.tomar(NONCE)) else {
+            return false;
+        };
+        self.hmac(de, nonce).verify_truncated_left(det).is_ok()
+    }
 }
 
 /// ¿Esa clase de marco puede llevar una respuesta?
@@ -734,14 +761,7 @@ fn sellar_marco(
 
 /// ¿Los datos tienen el largo de un marco v5 y el detector de este tramo para `de`?
 fn detecta(secreto: &[u8; 32], id_sala: &[u8; 16], n: u32, de: &[u8; 20], datos: &[u8]) -> bool {
-    if datos.len() < MIN_DATOS || datos.len() > MAX_DATOS {
-        return false;
-    }
-    let mut c = Cursor(datos);
-    let (Some(det), Some(nonce)) = (c.tomar(DETECTOR), c.tomar(NONCE)) else {
-        return false;
-    };
-    detector(secreto, id_sala, n, de, nonce).verify_truncated_left(det).is_ok()
+    Detector::de(secreto, id_sala, n).detecta(de, datos)
 }
 
 /// El claro de un marco que ya pasó `detecta`. `None` si no es auténtico para ese destino y esa wallet.
@@ -1147,6 +1167,12 @@ impl Recorrido {
     /// Índice del tramo número `n`.
     pub fn tramo_n(&self, n: u32) -> Option<usize> {
         self.tramos.iter().position(|t| t.n == n)
+    }
+
+    /// El detector del tramo `t` (el mismo para su dirección y para la de control).
+    pub fn detector(&self, t: usize) -> Option<Detector> {
+        let tramo = self.tramos.get(t)?;
+        Some(Detector::de(&tramo.secreto, &self.id_sala, tramo.n))
     }
 
     /// La dirección de control del tramo `t`.

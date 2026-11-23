@@ -26,6 +26,8 @@ thread_local! {
     static ULTIMA: RefCell<HashMap<u64, u64>> = RefCell::new(HashMap::new());
     /// Cadena → la última sala para la que se pidió tu saldo (la pasada siguiente sigue después de ella).
     static ULTIMO_SALDO: RefCell<HashMap<u64, u64>> = RefCell::new(HashMap::new());
+    /// Las tx falsificadas por un nodo que ya se avisaron (la punta se lee más de una vez).
+    static FALSAS: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
 }
 
 /// Las cadenas que necesitan una tarea y no la tienen.
@@ -166,7 +168,7 @@ async fn fase_control(c: u64, l: &Lector, indice: Option<&str>, cabeza: u64) -> 
         match con(|m| paso_control(m, c, id, cabeza)) {
             Control::Revisar(p) => {
                 let limite = red::ahora_ms() + PRESUPUESTO;
-                let r = cadena::revisar(l, indice, &p.lectura(), cabeza, limite).await;
+                let r = revisar(l, indice, id, &p, cabeza, limite).await;
                 let paso = con_aviso(|m| m.aplicar_control(id, &p, r, cabeza, ahora()));
                 if paso.fallo {
                     sin_contenido.insert(id);
@@ -232,10 +234,25 @@ async fn fase_contenido(c: u64, l: &Lector, indice: Option<&str>, cabeza: u64, s
             break;
         }
         ULTIMA.with(|u| u.borrow_mut().insert(c, id));
-        let r = cadena::revisar(l, indice, &p.lectura(), cabeza, limite).await;
+        let r = revisar(l, indice, id, &p, cabeza, limite).await;
         let paso = con_aviso(|m| m.aplicar_contenido(id, &p, r, cabeza, ahora()));
         repartir(id, paso);
     }
+}
+
+/// La revisión de un pedido, con el detector de su tramo (`cadena::revisar`: lo que no es de la sala ni
+/// se mira, y de lo demás el remitente sale de la firma). Si el nodo dio una tx con otro remitente que
+/// el de su firma, se avisa una vez; la carta no llega a la sala.
+async fn revisar(l: &Lector, indice: Option<&str>, id: u64, p: &Pedido, cabeza: u64, limite: f64) -> cadena::R<cadena::Revision> {
+    let detector = con(|m| m.detector(id, p));
+    let detecta = |de: &[u8; 20], datos: &[u8]| detector.as_ref().is_some_and(|d| d.detecta(de, datos));
+    let r = cadena::revisar(l, indice, &p.lectura(), cabeza, limite, &detecta).await;
+    if let Ok(r) = &r
+        && FALSAS.with(|f| r.falsas.iter().fold(false, |nueva, tx| f.borrow_mut().insert(tx.clone()) || nueva))
+    {
+        motor::avisar(&format!("{}: ignored", cadena::FALSA), true);
+    }
+    r
 }
 
 /// Lo que dejó una revisión aplicada, a quien le interesa.
@@ -271,6 +288,7 @@ pub(crate) fn reiniciar() {
     CORRIENDO.with(|x| x.borrow_mut().clear());
     ULTIMA.with(|u| u.borrow_mut().clear());
     ULTIMO_SALDO.with(|u| u.borrow_mut().clear());
+    FALSAS.with(|f| f.borrow_mut().clear());
 }
 
 #[cfg(test)]
@@ -307,8 +325,54 @@ mod pruebas {
 
     /// 1 wei con datos que no son un marco, minado en ese bloque.
     fn basura(c: u64, bloque: u64, para: [u8; 20]) {
-        let hash = format!("0x{:064x}", nodo(c).txs.len() as u64 + 0xba5000);
-        nodo(c).txs.push(TxFalsa { bloque: Some(bloque), indice: 0, de: [0x99; 20], para, datos: vec![7; 150], hash, revirtio: false });
+        let nonce = nodo(c).txs.len() as u64;
+        nodo(c).txs.push(TxFalsa { bloque: Some(bloque), ..TxFalsa::firmada(&[0x99; 32], c, nonce, para, vec![7; 150]) });
+    }
+
+    /// Un nodo que dice que la tx de otro la mandó el autor del canal (o alguien de la sala): el marco,
+    /// sellado con el secreto verdadero como si fuera suyo, es válido para él, pero la firma de la tx es
+    /// de otra wallet. No llega, no cuenta como nuevo, se avisa una vez, y lo de después llega igual.
+    #[test]
+    fn remitente_falsificado() {
+        use phunes_nucleo::Wallet;
+        use phunes_nucleo::sala5::{Cuerpo, Hecho};
+        for canal in [true, false] {
+            let (registro, id, mut otro) = if canal { banco::con_canal_de_otro(ANVIL) } else { banco::con_sala_de_otro(ANVIL) };
+            esperar(pasada(ANVIL));
+            // Quien tiene la invitación sella "como" la wallet 9 (quien creó) y manda desde la suya.
+            let autor = billetera(9).0.direccion;
+            let r = crate::modelo::leer_invitacion(&otro.invitacion()).unwrap();
+            let como_autor = Wallet { clave: zeroize::Zeroizing::new([0x5a; 32]), direccion: autor };
+            let sellado = r.sellar(&como_autor, "", &Cuerpo::Texto("falso".into()), false, None).unwrap();
+            let b = nodo(ANVIL).cabeza + 1;
+            nodo(ANVIL).cabeza = b;
+            let tx = TxFalsa { bloque: Some(b), ..TxFalsa::firmada(&[0x5a; 32], ANVIL, 0, sellado.para.direccion, sellado.datos.clone()) };
+            assert_ne!(tx.de, autor);
+            nodo(ANVIL).falsos.insert(tx.hash.clone(), autor);
+            nodo(ANVIL).txs.push(tx);
+            // Si se le creyera al nodo, sería un mensaje del autor.
+            let hecho = con(|m| {
+                let s = m.ver(id).unwrap();
+                s.recorrido.leer(s.en, &autor, &sellado.datos, (b, 0))
+            });
+            assert!(matches!(hecho, Hecho::Mensaje { .. }), "canal {canal}");
+            let textos = || con(|m| m.ver(id).unwrap().historial.iter().map(|e| e.texto.clone()).collect::<Vec<_>>());
+            let falsas = || registro.avisos.borrow().iter().filter(|a| a.0.starts_with(cadena::FALSA)).count();
+            esperar(pasada(ANVIL));
+            esperar(pasada(ANVIL));
+            assert!(!textos().iter().any(|t| t == "falso"), "canal {canal}");
+            assert!(registro.nuevos.borrow().is_empty(), "canal {canal}");
+            assert_eq!(falsas(), 1, "canal {canal}: un aviso");
+            assert_eq!(registro.avisos.borrow().iter().find(|a| a.0.starts_with(cadena::FALSA)).cloned(), Some((format!("{}: ignored", cadena::FALSA), true)));
+            // Lo que manda el autor de verdad llega, de él.
+            otro.dice("de verdad");
+            esperar(pasada(ANVIL));
+            assert!(textos().iter().any(|t| t == "de verdad"), "canal {canal}");
+            assert_eq!(registro.nuevos.borrow().iter().map(|n| n.1.len()).sum::<usize>(), 1, "canal {canal}");
+            assert_eq!(falsas(), 1, "canal {canal}: no se repite");
+            assert!(con(|m| m.ver(id).unwrap().historial.iter().all(|e| e.texto != "falso")));
+            banco::cerrar();
+        }
     }
 
     #[test]
@@ -350,7 +414,8 @@ mod pruebas {
         basura(ANVIL, 105, dir_sala(viva));
         banco::minar(ANVIL);
         let Control::Revisar(p) = con(|m| paso_control(m, ANVIL, viva, 111)) else { panic!() };
-        let cartas = esperar(cadena::revisar(&con(|m| m.lector(ANVIL)).unwrap(), None, &cadena::Lectura { hasta: 111, ..p.lectura() }, 111, f64::MAX)).unwrap();
+        let lector = con(|m| m.lector(ANVIL)).unwrap();
+        let cartas = esperar(revisar(&lector, None, viva, &Pedido { hasta: 111, ..p.clone() }, 111, f64::MAX)).unwrap();
         con(|m| m.aplicar_control(viva, &p, Ok(Revision { hasta: 111, ..cartas }), 111, ahora()));
         let s = con(|m| (m.ver(viva).unwrap().en, m.ver(viva).unwrap().tramo().unwrap().cerrado(), m.ver(viva).unwrap().recorrido.tramos.len()));
         assert_eq!(s, (0, true, 2));

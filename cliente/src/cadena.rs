@@ -38,6 +38,10 @@
 //!
 //! Repetir no cuesta (las cartas se reconocen por su tx). Una sala quieta sigue costando una consulta
 //! por dirección cada vez que se mueve la cabeza, y ninguna si no se movió.
+//!
+//! Del nodo no se cree quién mandó cada tx: lo que entrega `revisar` pasó el detector del tramo y su
+//! remitente sale de la firma de la tx (`autenticar`, `remitente`). Es un filtro sobre las cartas: no
+//! toca las reglas de arriba.
 
 use std::collections::HashMap;
 
@@ -46,6 +50,7 @@ use serde_json::{Value, json};
 use sha3::{Digest, Keccak256};
 
 use crate::red::{self, Lector};
+use crate::remitente::{self, Prueba};
 use crate::tx::Tx;
 
 /// Con rangos de hasta estos bloques (más los de la punta, `MARGEN`), se bajan directo.
@@ -158,7 +163,8 @@ pub async fn codigo(l: &Lector, dir: &[u8; 20]) -> R<bool> {
     Ok(!s.trim_start_matches("0x").is_empty())
 }
 
-/// Una transacción que llegó a la dirección, con valor.
+/// Una transacción que llegó a la dirección, con valor. Lo que sale de `revisar` ya tiene `de`
+/// comprobado con la firma de la tx (`remitente`); lo de adentro, todavía no.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Carta {
     pub de: [u8; 20],
@@ -167,6 +173,8 @@ pub struct Carta {
     pub indice: u64,
     pub tx: String,
     pub hora: u64,
+    /// Lo que dice la firma de la tx (el hash ya comparado; falta recuperar quién firmó).
+    pub prueba: Prueba,
 }
 
 /// ¿El valor de la tx es cero? Es cero si, sacado el `0x`, no tiene ningún dígito distinto de 0. No se
@@ -217,6 +225,7 @@ fn carta(tx: &Value, dir: &[u8; 20], bloque: u64, hora: u64) -> R<Option<Carta>>
         indice,
         tx: tx.get("hash").and_then(|h| h.as_str()).ok_or_else(incompleta)?.to_lowercase(),
         hora,
+        prueba: remitente::prueba_de(tx),
     }))
 }
 
@@ -509,7 +518,7 @@ pub struct Lectura {
 }
 
 /// Lo que encontró una revisión.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Revision {
     /// Revisado hasta este bloque (puede ser menos que lo pedido).
     pub hasta: u64,
@@ -519,6 +528,9 @@ pub struct Revision {
     /// La huella vista después de esta revisión, si hay una en la que confiar.
     pub huella: Option<Huella>,
     pub cartas: Vec<Carta>,
+    /// Las tx de marcos que el nodo dio con otro remitente que el de su firma (o que no daban su
+    /// hash): no se entregan.
+    pub falsas: Vec<String>,
 }
 
 /// Los cursores y la huella con que queda una dirección.
@@ -676,7 +688,7 @@ fn armar_revision(q: &Lectura, marca: Marca, cubierto: u64, mut cartas: Vec<Cart
     cartas.retain(|c| c.bloque > q.firme && c.bloque <= cubierto.min(q.hasta));
     cartas.sort_by(|a, b| (a.bloque, a.indice, &a.tx).cmp(&(b.bloque, b.indice, &b.tx)));
     cartas.dedup_by(|a, b| a.tx == b.tx);
-    Revision { hasta: marca.hasta, firme: marca.firme, huella: marca.huella, cartas }
+    Revision { hasta: marca.hasta, firme: marca.firme, huella: marca.huella, cartas, falsas: vec![] }
 }
 
 /// ¿Llegó algo a la dirección de `q` en `(q.firme, q.hasta]`? Si su huella no cambió, es una sola
@@ -684,7 +696,23 @@ fn armar_revision(q: &Lectura, marca: Marca, cubierto: u64, mut cartas: Vec<Cart
 /// `limite`: `Date.now()` (ms) a partir del cual se corta y se devuelve lo cubierto; una revisión que
 /// empieza antes cubre al menos un bloque (si hay algo nuevo y el nodo contesta), y una que empieza
 /// después solo pide la huella.
-pub async fn revisar(l: &Lector, indice: Option<&str>, q: &Lectura, cabeza: u64, limite: f64) -> R<Revision> {
+///
+/// De lo que llegó se entrega solo lo que pasa `detecta` (el detector del tramo, con el remitente que
+/// dijo la fuente: barato) y después la firma (`autenticar`): `de` es siempre quien firmó la tx.
+pub async fn revisar(
+    l: &Lector,
+    indice: Option<&str>,
+    q: &Lectura,
+    cabeza: u64,
+    limite: f64,
+    detecta: &dyn Fn(&[u8; 20], &[u8]) -> bool,
+) -> R<Revision> {
+    let r = revisar_sin_firmas(l, indice, q, cabeza, limite).await?;
+    autenticar(l, r, &q.dir, detecta).await
+}
+
+/// `revisar` sin mirar firmas ni detector: las reglas de lo firme, con el `from` que dice la fuente.
+async fn revisar_sin_firmas(l: &Lector, indice: Option<&str>, q: &Lectura, cabeza: u64, limite: f64) -> R<Revision> {
     let q = &Lectura { firme: q.firme.min(q.escaneado), ..*q };
     if !hay_que_revisar(q, cabeza) {
         return Ok(armar_revision(q, Marca { hasta: q.escaneado, firme: q.firme, huella: q.vista }, q.firme, vec![]));
@@ -786,6 +814,41 @@ async fn buscar(
     // Ninguna fuente cubrió nada (quizá se comieron el tiempo): al menos un bloque, para no trabarse.
     let b = barrer(l, dir, escaneado, hasta.min(escaneado.saturating_add(BARRIDO)), limite, a_tiempo).await?;
     Ok((b.cubierto, b.cartas))
+}
+
+/// Lo que se dice cuando el nodo da una tx con otro remitente que el de su firma.
+pub const FALSA: &str = "node sent a forged transaction";
+
+/// El remitente de cada carta, de la firma de su tx; lo que no cierra no se entrega. Primero lo barato:
+/// las cartas ya van a la dirección con valor, y se tiran las que no pasan `detecta` con el remitente
+/// que dijo la fuente (no son marcos de este tramo para esa wallet, o el nodo cambió el `from` y ni
+/// así lo serían). Solo con las que quedan se recupera la clave de la firma, y tiene que dar ese mismo
+/// remitente; si no, el nodo mintió: la carta no se entrega y su tx queda en `falsas`. Si la fuente no
+/// trajo la firma (el índice), la tx se le pide al nodo por su hash; si no la da, la revisión falla
+/// (la pasada siguiente lo intenta de nuevo; lo cubierto no avanza sin ella). No toca los cursores.
+async fn autenticar(l: &Lector, mut r: Revision, dir: &[u8; 20], detecta: &dyn Fn(&[u8; 20], &[u8]) -> bool) -> R<Revision> {
+    let mut buenas = Vec::with_capacity(r.cartas.len());
+    for mut c in std::mem::take(&mut r.cartas) {
+        if !detecta(&c.de, &c.datos) {
+            continue;
+        }
+        if c.prueba == Prueba::Falta {
+            let tx = tx_por_hash(l, &c.tx, Some(c.bloque)).await?;
+            match carta(&tx, dir, c.bloque, c.hora) {
+                // Los datos, los de la tx que da el nodo: son los que ata su hash.
+                Ok(Some(x)) if x.tx == c.tx && x.de == c.de => (c.datos, c.prueba) = (x.datos, x.prueba),
+                _ => c.prueba = Prueba::Falsa,
+            }
+        }
+        match c.prueba.firmante() {
+            Some(f) if f == c.de => buenas.push(c),
+            // Otro tipo de tx: no es un marco, y no es una mentira.
+            _ if c.prueba == Prueba::Ajena => {}
+            _ => r.falsas.push(c.tx),
+        }
+    }
+    r.cartas = buenas;
+    Ok(r)
 }
 
 /// (propina, tope por gas) para EIP-1559: tope = 2 × base + propina.
@@ -904,34 +967,41 @@ pub async fn conoce_tx(l: &Lector, hash: &str) -> R<bool> {
     Ok(!l.pedir("eth_getTransactionByHash", json!([hash])).await?.is_null())
 }
 
-/// (to, from, input) de una tx.
+/// (to, from, input) de una tx; `from` es quien la firmó.
 pub type EntradaTx = (Option<[u8; 20]>, [u8; 20], Vec<u8>);
 
-fn entrada_de(tx: &Value) -> R<EntradaTx> {
+/// (to, from, input) de la tx `hash`, con el remitente comprobado con su firma (`remitente`).
+fn entrada_de(tx: &Value, hash: &str) -> R<EntradaTx> {
     let incompleta = || "incomplete transaction".to_string();
     let datos = tx.get("input").or_else(|| tx.get("data")).and_then(|d| d.as_str()).ok_or_else(incompleta)?;
-    Ok((
-        tx.get("to").and_then(dir_de),
-        tx.get("from").and_then(dir_de).ok_or_else(incompleta)?,
-        hex::decode(datos.trim_start_matches("0x")).map_err(|_| incompleta())?,
-    ))
+    let de = tx.get("from").and_then(dir_de).ok_or_else(incompleta)?;
+    let suya = tx.get("hash").and_then(|h| h.as_str()).is_some_and(|h| h.eq_ignore_ascii_case(hash));
+    if !suya || remitente::prueba_de(tx).firmante() != Some(de) {
+        return Err(FALSA.into());
+    }
+    Ok((tx.get("to").and_then(dir_de), de, hex::decode(datos.trim_start_matches("0x")).map_err(|_| incompleta())?))
 }
 
-/// (to, from, input) de una tx por su hash; si el nodo no la da así, se busca en su bloque.
-pub async fn entrada_de_tx(l: &Lector, hash: &str, bloque: Option<u64>) -> R<EntradaTx> {
+/// La tx `hash` como la da el nodo; si no la da por su hash (un nodo que no guarda el índice de las
+/// tx viejas), se busca en su bloque.
+async fn tx_por_hash(l: &Lector, hash: &str, bloque: Option<u64>) -> R<Value> {
     if let Ok(tx) = l.pedir("eth_getTransactionByHash", json!([hash])).await
         && !tx.is_null()
     {
-        return entrada_de(&tx);
+        return Ok(tx);
     }
     let perdida = || "transaction not found".to_string();
     let b = l.pedir("eth_getBlockByNumber", json!([q(bloque.ok_or_else(perdida)?), true])).await?;
     let txs = b.get("transactions").and_then(|t| t.as_array()).ok_or_else(perdida)?;
-    let tx = txs
-        .iter()
+    txs.iter()
         .find(|tx| tx.get("hash").and_then(|h| h.as_str()).is_some_and(|h| h.eq_ignore_ascii_case(hash)))
-        .ok_or_else(perdida)?;
-    entrada_de(tx)
+        .cloned()
+        .ok_or_else(perdida)
+}
+
+/// (to, from, input) de una tx por su hash, con `from` comprobado con la firma.
+pub async fn entrada_de_tx(l: &Lector, hash: &str, bloque: Option<u64>) -> R<EntradaTx> {
+    entrada_de(&tx_por_hash(l, hash, bloque).await?, hash)
 }
 
 /// Espera el recibo, 3 minutos de reloj (más, a lo sumo, el pedido que esté en curso): (bloque, salió
@@ -1037,7 +1107,7 @@ mod pruebas {
     }
 
     fn c(bloque: u64, indice: u64) -> Carta {
-        Carta { de: [1; 20], datos: vec![], bloque, indice, tx: format!("0x{bloque:x}{indice:x}"), hora: 0 }
+        Carta { de: [1; 20], datos: vec![], bloque, indice, tx: format!("0x{bloque:x}{indice:x}"), hora: 0, prueba: Prueba::Falta }
     }
 
     #[test]
@@ -1140,6 +1210,14 @@ mod pruebas {
         demora: f64,
         /// Una consulta de estado que el nodo no tiene no falla en el acto: vence (8 s).
         cuelga: bool,
+        /// Las tx son de verdad, firmadas por la wallet de `FIRMA` (las otras no tienen firma).
+        firmar: bool,
+        /// Lo que el nodo cambia de la tx de cada bloque, en todas las fuentes.
+        mentira: Option<fn(u64, &mut Value)>,
+        /// No contesta `eth_getTransactionByHash`.
+        sin_por_hash: bool,
+        /// El índice da también una tx en este bloque que el nodo no tiene.
+        fantasma: Option<u64>,
         pedidos: Vec<String>,
     }
 
@@ -1149,8 +1227,19 @@ mod pruebas {
         }
 
         fn tx(&self, b: u64) -> Value {
-            json!({ "to": hex_dir(&SALA), "from": hex_dir(&[0x11; 20]), "input": "0x00", "value": "0x1",
-                    "transactionIndex": "0x0", "hash": format!("0x{b:064x}"), "blockNumber": q(b) })
+            if !self.firmar {
+                return json!({ "to": hex_dir(&SALA), "from": hex_dir(&[0x11; 20]), "input": "0x00", "value": "0x1",
+                    "transactionIndex": "0x0", "hash": format!("0x{b:064x}"), "blockNumber": q(b) });
+            }
+            let tx = Tx { chain_id: 1, nonce: b, prioridad: 1, max_fee: 2, gas: 30_000, to: SALA, valor: 1, datos: vec![0xee, b as u8] };
+            let mut v = crate::banco::json_1559(&tx.firmar(&FIRMA).unwrap());
+            v["from"] = json!(hex_dir(&firmante()));
+            v["transactionIndex"] = json!("0x0");
+            v["blockNumber"] = json!(q(b));
+            if let Some(m) = self.mentira {
+                m(b, &mut v);
+            }
+            v
         }
 
         fn contestar(&mut self, url: &str, metodo: &str, p: &Value) -> R<Value> {
@@ -1186,16 +1275,38 @@ mod pruebas {
                     Ok(json!({ "txs": txs, "receipts": [], "firstPage": false, "lastPage": false }))
                 }
                 "GET" if url.contains("eth_block_number") => self.indice.map(|i| json!({ "result": q(i) })).ok_or("404".into()),
+                "eth_getTransactionByHash" if !self.sin_por_hash => {
+                    Ok(self.llegadas.iter().map(|b| self.tx(*b)).find(|t| t["hash"] == p[0]).unwrap_or(Value::Null))
+                }
                 "GET" => {
                     let campo = |c: &str| -> u64 { url.split(&format!("{c}=")).nth(1).unwrap().split('&').next().unwrap().parse().unwrap() };
                     let (a, b, pagina, porcion) = (campo("startblock"), campo("endblock"), campo("page"), campo("offset"));
-                    let todas: Vec<Value> = self.llegadas.iter().filter(|x| **x >= a && **x <= b).map(|x| self.tx(*x)).collect();
+                    let mut llegadas = self.llegadas.clone();
+                    llegadas.extend(self.fantasma);
+                    llegadas.sort_unstable();
+                    // Como Blockscout: sin firma, el valor en decimal.
+                    let como_indice = |x: u64| {
+                        let mut t = if Some(x) == self.fantasma { Nodo { fantasma: None, ..Default::default() }.tx(x) } else { self.tx(x) };
+                        for k in ["r", "s", "v", "yParity", "accessList", "chainId", "maxFeePerGas", "maxPriorityFeePerGas"] {
+                            t.as_object_mut().unwrap().remove(k);
+                        }
+                        t["value"] = json!("1");
+                        t
+                    };
+                    let todas: Vec<Value> = llegadas.iter().filter(|x| **x >= a && **x <= b).map(|x| como_indice(*x)).collect();
                     let lista: Vec<Value> = todas.chunks(porcion as usize).nth(pagina as usize - 1).unwrap_or(&[]).to_vec();
                     Ok(json!({ "result": lista }))
                 }
                 _ => Err("method not found".into()),
             }
         }
+    }
+
+    const FIRMA: [u8; 32] = [0x33; 32];
+    const AUTOR: [u8; 20] = [0xa0; 20];
+
+    fn firmante() -> [u8; 20] {
+        phunes_nucleo::Wallet::desde_clave(&FIRMA).unwrap().direccion
     }
 
     fn con_nodo(nodo: Nodo) -> Rc<RefCell<Nodo>> {
@@ -1212,7 +1323,7 @@ mod pruebas {
 
     /// Una revisión con todo lo revisado ya firme.
     fn rev(indice: Option<&str>, escaneado: u64, vista: Option<Huella>, hasta: u64, cabeza: u64, limite: f64) -> R<Revision> {
-        esperar(revisar(&Lector("nodo".into()), indice, &lectura(escaneado, escaneado, vista, hasta), cabeza, limite))
+        esperar(revisar_sin_firmas(&Lector("nodo".into()), indice, &lectura(escaneado, escaneado, vista, hasta), cabeza, limite))
     }
 
     #[test]
@@ -1226,7 +1337,7 @@ mod pruebas {
         // Bloque viejo en un nodo podado: vale la de "latest". Igual a la vista = no llegó nada.
         let nodo = con_nodo(Nodo { cabeza: 1000, llegadas: vec![50], estado: Some(128), ..Default::default() });
         let r = rev(None, 100, Some(h(1)), 500, 1000, LEJOS).unwrap();
-        assert_eq!(r, Revision { hasta: 500, firme: 500, huella: Some(h(1)), cartas: vec![] });
+        assert_eq!(r, Revision { hasta: 500, firme: 500, huella: Some(h(1)), cartas: vec![], falsas: vec![] });
         assert_eq!(nodo.borrow().pedidos, ["eth_getBalance", "eth_getBalance"]);
 
         // Distinta: llegó algo, quizá después de `hasta`. Se barre, y la huella no se conoce.
@@ -1249,7 +1360,7 @@ mod pruebas {
         // Nada nuevo: una consulta. Revisado hasta la cabeza; firme, hasta lo asentado.
         let nodo = con_nodo(Nodo { cabeza: 1000, llegadas: vec![50], ..Default::default() });
         let r = rev(None, 100, Some(h(1)), 1000, 1000, LEJOS).unwrap();
-        assert_eq!(r, Revision { hasta: 1000, firme: 998, huella: Some(h(1)), cartas: vec![] });
+        assert_eq!(r, Revision { hasta: 1000, firme: 998, huella: Some(h(1)), cartas: vec![], falsas: vec![] });
         assert_eq!(nodo.borrow().pedidos.len(), 1);
         // Primera vez, dirección sin nada: tampoco hace falta nada más.
         con_nodo(Nodo { cabeza: 1000, ..Default::default() });
@@ -1281,7 +1392,7 @@ mod pruebas {
         // Tope de tiempo ya vencido: la huella sí se pide, pero no se cubre nada.
         let antes = nodo.borrow().pedidos.len();
         let r = rev(None, 100, Some(h(1)), 100_000, 100_000, 0.0).unwrap();
-        assert_eq!(r, Revision { hasta: 100, firme: 100, huella: Some(h(1)), cartas: vec![] });
+        assert_eq!(r, Revision { hasta: 100, firme: 100, huella: Some(h(1)), cartas: vec![], falsas: vec![] });
         assert_eq!(nodo.borrow().pedidos.len() - antes, 1);
 
         // Sin historia (cabeza reciente falla → error; acá el estado de `hasta` sí está): Otterscan.
@@ -1320,6 +1431,100 @@ mod pruebas {
         assert!(rev(None, 998, Some(h(0)), 1000, 1000, LEJOS).is_err());
     }
 
+    /// `revisar` con el detector `detecta`, todo lo revisado ya firme.
+    fn firmadas(indice: Option<&str>, escaneado: u64, hasta: u64, cabeza: u64, detecta: &dyn Fn(&[u8; 20], &[u8]) -> bool) -> R<Revision> {
+        esperar(revisar(&Lector("nodo".into()), indice, &lectura(escaneado, escaneado, Some(h(0)), hasta), cabeza, LEJOS, detecta))
+    }
+
+    fn bloques(r: &Revision) -> Vec<u64> {
+        r.cartas.iter().map(|c| c.bloque).collect()
+    }
+
+    fn hash_en(b: u64) -> String {
+        Nodo { firmar: true, ..Default::default() }.tx(b)["hash"].as_str().unwrap().to_string()
+    }
+
+    /// El remitente de lo que entrega `revisar` sale de la firma de la tx, venga de donde venga; lo que
+    /// el nodo falsifica no se entrega, y lo firme queda igual.
+    #[test]
+    fn el_remitente_sale_de_la_firma() {
+        let todo = |_: &[u8; 20], _: &[u8]| true;
+        let nodo = |mentira: Option<fn(u64, &mut Value)>| Nodo { cabeza: 1000, llegadas: vec![998, 999], firmar: true, mentira, ..Default::default() };
+        // De los bloques: las de verdad, con quien las firmó y sus datos.
+        con_nodo(nodo(None));
+        let r = firmadas(None, 997, 1000, 1000, &todo).unwrap();
+        assert_eq!((bloques(&r), r.falsas.len()), (vec![998, 999], 0));
+        assert!(r.cartas.iter().all(|c| c.de == firmante() && c.datos == [0xee, c.bloque as u8]));
+        let cursores = (r.hasta, r.firme, r.huella);
+        // Un nodo que cambia el `from`, los datos (con la firma de los de verdad) o el hash de la de 999.
+        let mentiras: [fn(u64, &mut Value); 3] = [
+            |b, v| if b == 999 { v["from"] = json!(hex_dir(&AUTOR)) },
+            |b, v| if b == 999 { v["input"] = json!("0xeeff") },
+            |b, v| if b == 999 { v["hash"] = json!(format!("0x{}", "11".repeat(32))) },
+        ];
+        for (i, m) in mentiras.into_iter().enumerate() {
+            con_nodo(nodo(Some(m)));
+            let r = firmadas(None, 997, 1000, 1000, &todo).unwrap();
+            assert_eq!(bloques(&r), [998], "mentira {i}");
+            assert_eq!(r.falsas.len(), 1, "mentira {i}");
+            assert_eq!((r.hasta, r.firme, r.huella), cursores, "mentira {i}: lo firme no cambia");
+        }
+        // Primero el detector, con el remitente que dice el nodo: lo que no es de la sala ni se mira (no
+        // es una mentira); lo que dice venir del autor y lo firmó otro, sí.
+        con_nodo(nodo(Some(mentiras[0])));
+        let del_autor = |de: &[u8; 20], _: &[u8]| *de == AUTOR;
+        let r = firmadas(None, 997, 1000, 1000, &del_autor).unwrap();
+        assert_eq!((bloques(&r), r.falsas.clone()), (vec![], vec![hash_en(999)]));
+        con_nodo(nodo(None));
+        assert_eq!(firmadas(None, 997, 1000, 1000, &del_autor).unwrap(), Revision { cartas: vec![], ..r_sin_cartas(cursores) });
+
+        // Otterscan: trae la firma.
+        let ots = |mentira| Nodo { cabeza: 1000, llegadas: vec![50, 300, 600], estado: Some(128), ots: true, firmar: true, mentira, ..Default::default() };
+        let n = con_nodo(ots(None));
+        assert_eq!(bloques(&firmadas(None, 100, 1000, 1000, &todo).unwrap()), [300, 600]);
+        assert!(n.borrow().pedidos.iter().any(|m| m == "ots_searchTransactionsAfter"));
+        assert!(!n.borrow().pedidos.iter().any(|m| m == "eth_getTransactionByHash"));
+        con_nodo(ots(Some(|b, v| if b == 300 { v["from"] = json!(hex_dir(&AUTOR)) })));
+        let r = firmadas(None, 100, 1000, 1000, &todo).unwrap();
+        assert_eq!((bloques(&r), r.falsas.clone()), (vec![600], vec![hash_en(300)]));
+
+        // El índice (Blockscout) no trae la firma: cada tx que pasa el detector se le pide al nodo.
+        let indice = |mentira| Nodo { cabeza: 1000, llegadas: vec![50, 300, 600, 996], estado: Some(128), indice: Some(1000), firmar: true, mentira, ..Default::default() };
+        let n = con_nodo(indice(None));
+        let r = firmadas(Some("https://indice"), 100, 1000, 1000, &todo).unwrap();
+        assert_eq!((bloques(&r), r.hasta), (vec![300, 600], 992));
+        assert!(r.cartas.iter().all(|c| c.de == firmante() && matches!(c.prueba, Prueba::Firmada { .. })));
+        assert_eq!(n.borrow().pedidos.iter().filter(|m| *m == "eth_getTransactionByHash").count(), 2);
+        // Lo que no pasa el detector no se pide.
+        let n = con_nodo(indice(None));
+        assert_eq!(bloques(&firmadas(Some("https://indice"), 100, 1000, 1000, &|_, _| false).unwrap()), [0u64; 0]);
+        assert!(!n.borrow().pedidos.iter().any(|m| m == "eth_getTransactionByHash"));
+        // Un nodo sin `eth_getTransactionByHash`: de su bloque.
+        let n = con_nodo(Nodo { sin_por_hash: true, ..indice(None) });
+        assert_eq!(bloques(&firmadas(Some("https://indice"), 100, 1000, 1000, &todo).unwrap()), [300, 600]);
+        assert!(n.borrow().pedidos.iter().filter(|m| *m == "eth_getBlockByNumber").count() >= 2);
+        // El índice y el nodo dicen otro remitente: no pasa.
+        con_nodo(indice(Some(|b, v| if b == 600 { v["from"] = json!(hex_dir(&AUTOR)) })));
+        let r = firmadas(Some("https://indice"), 100, 1000, 1000, &todo).unwrap();
+        assert_eq!((bloques(&r), r.falsas.clone()), (vec![300], vec![hash_en(600)]));
+        // Otros datos que los firmados: tampoco.
+        con_nodo(indice(Some(|b, v| if b == 300 { v["input"] = json!("0xee00") })));
+        assert_eq!(bloques(&firmadas(Some("https://indice"), 100, 1000, 1000, &todo).unwrap()), [600]);
+        // Una tx que el nodo no tiene: nunca se le cree al índice; la revisión falla y se repite.
+        con_nodo(Nodo { fantasma: Some(400), ..indice(None) });
+        assert_eq!(firmadas(Some("https://indice"), 100, 1000, 1000, &todo), Err("transaction not found".into()));
+        // Sin firma en un bloque (o un nodo que la saca): se pide por su hash, y sin firma ahí tampoco
+        // se entrega.
+        let n = con_nodo(Nodo { firmar: false, cabeza: 1000, llegadas: vec![999], ..Default::default() });
+        let r = firmadas(None, 997, 1000, 1000, &todo).unwrap();
+        assert_eq!((bloques(&r), r.falsas.clone()), (vec![], vec![format!("0x{:064x}", 999)]));
+        assert!(n.borrow().pedidos.iter().any(|m| m == "eth_getTransactionByHash"));
+    }
+
+    fn r_sin_cartas((hasta, firme, huella): (u64, u64, Option<Huella>)) -> Revision {
+        Revision { hasta, firme, huella, ..Default::default() }
+    }
+
     /// §7.2, tope de tiempo: una revisión que empieza a tiempo siempre cubre algo. Con un nodo lento la
     /// primera bajada de la bisección no entra en los 8 s; si se cortara ahí, cada pasada repetiría lo
     /// mismo y la sala no avanzaría nunca.
@@ -1336,7 +1541,7 @@ mod pruebas {
             assert!(pasadas <= 4, "no termina: va por {escaneado}");
             let antes = nodo.borrow().pedidos.len();
             let empezo = simulacro::reloj().unwrap();
-            let r = esperar(revisar(&Lector("nodo".into()), None, &lectura(firme, escaneado, vista, CABEZA), CABEZA, empezo + 8_000.0)).unwrap();
+            let r = esperar(revisar_sin_firmas(&Lector("nodo".into()), None, &lectura(firme, escaneado, vista, CABEZA), CABEZA, empezo + 8_000.0)).unwrap();
             assert!(r.hasta > escaneado && r.firme > firme, "la pasada {pasadas} no cubrió nada");
             // La bajada que pasa del tope es una sola: log2(rango) + 3 pedidos, más las tres huellas
             // (la de la cabeza, la de lo asentado y la del punto de partida).
@@ -1359,7 +1564,7 @@ mod pruebas {
         // nada: pide la huella y nada más.
         let antes = nodo.borrow().pedidos.len();
         let r = rev(None, 1_000, Some(h(0)), CABEZA, CABEZA, simulacro::reloj().unwrap()).unwrap();
-        assert_eq!(r, Revision { hasta: 1_000, firme: 1_000, huella: Some(h(0)), cartas: vec![] });
+        assert_eq!(r, Revision { hasta: 1_000, firme: 1_000, huella: Some(h(0)), cartas: vec![], falsas: vec![] });
         assert_eq!(nodo.borrow().pedidos.len() - antes, 1);
         // Sin huella vista tampoco pide la de `escaneado`.
         let r = rev(None, 1_000, None, CABEZA, CABEZA, simulacro::reloj().unwrap()).unwrap();
@@ -1714,7 +1919,7 @@ mod pruebas {
                 (self.q.hasta, self.q.en_firme) = (self.q.hasta.min(fin), true);
             }
             if hay_que_revisar(&self.q, cabeza)
-                && let Ok(r) = esperar(revisar(&l, None, &self.q, cabeza, LEJOS))
+                && let Ok(r) = esperar(revisar_sin_firmas(&l, None, &self.q, cabeza, LEJOS))
             {
                 assert!(r.hasta >= self.q.escaneado && r.firme <= r.hasta, "lo revisado retrocedió: {r:?}");
                 assert!(r.firme >= self.q.piso, "lo firme bajó del piso: {r:?}");
@@ -2009,13 +2214,13 @@ mod pruebas {
         }
         let q = Lectura { firme: 8, escaneado: 10, hasta: 12, ..lee.q };
         let antes = mundo.borrow().pedidos.len();
-        let r = esperar(revisar(&Lector("nodo".into()), None, &q, 15, LEJOS)).unwrap();
+        let r = esperar(revisar_sin_firmas(&Lector("nodo".into()), None, &q, 15, LEJOS)).unwrap();
         assert_eq!((r.hasta, r.firme, mundo.borrow().pedidos.len() - antes), (12, 12, 1));
         // Si el bloque de la punta no se puede bajar, es un error (así un tramo viejo en una cadena que
         // no contesta se termina salteando), y no queda firme.
         mundo.borrow_mut().sin_bloques = 2;
         let q = Lectura { firme: 13, escaneado: 13, hasta: 15, ..lee.q };
-        assert!(esperar(revisar(&Lector("nodo".into()), None, &q, 15, LEJOS)).is_err());
+        assert!(esperar(revisar_sin_firmas(&Lector("nodo".into()), None, &q, 15, LEJOS)).is_err());
         // Lo mismo con un rango largo: la parte asentada queda firme, la punta no (aunque haya fallado
         // después de cubrir lo asentado).
         let mundo = con_mundo(9, Mundo::default());

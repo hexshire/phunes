@@ -39,6 +39,7 @@ const SUITES: &[(&str, Suite, &str)] = &[
     ("mcp", suites::mcp::correr, "phunes-mcp over stdio in a room with an app; caps; no secrets in argv"),
     ("abrir", suites::abrir::correr, "starting the app with a .phunes file opens join after unlocking"),
     ("canal", suites::canal::correr, "channels: only authors write; readers follow; forged frames ignored; MCP author"),
+    ("remitente", suites::remitente::correr, "senders come from each tx's signature: a node that rewrites `from` gets nothing past apps or MCP"),
 ];
 
 /// Un número de JSON-RPC ("0x1f").

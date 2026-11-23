@@ -60,18 +60,13 @@ fn marco_intruso(c: &Corrida, anvil: &Anvil, archivo: &str, texto: &str) -> R<St
     for t in &mut r.tramos {
         t.autores.clear();
     }
-    let intruso = Wallet::desde_clave(&[0x5a; 32]).map_err(|e| e.to_string())?;
+    // Una cuenta de anvil: la tx va firmada de verdad (lo que la tira es que no es autora, no la firma).
+    let intruso = Wallet::desde_clave(&super::CUENTA_0.1).map_err(|e| e.to_string())?;
+    let de = super::CUENTA_0.0;
+    c.igual(format!("0x{}", hex::encode(intruso.direccion)), de.to_lowercase(), "the intruder is anvil's account 0 (its key and its address)")?;
     let sellado = r.sellar(&intruso, "", &Cuerpo::Texto(texto.into()), false, None).map_err(|e| e.to_string())?;
-    let de = format!("0x{}", hex::encode(intruso.direccion));
-    anvil.fondear(&de)?;
-    anvil.rpc("anvil_impersonateAccount", json!([de]))?;
-    let hash = anvil.rpc(
-        "eth_sendTransaction",
-        json!([{ "from": de, "to": format!("0x{}", hex::encode(sellado.para.direccion)), "value": "0x1", "data": format!("0x{}", hex::encode(&sellado.datos)) }]),
-    )?;
-    let hash = hash.as_str().ok_or("no tx hash")?.to_string();
-    hasta(30, 300, "the forged frame mined", || anvil.tx(&hash).ok().filter(|t| !t["blockNumber"].is_null()))?;
-    c.ok(format!("the harness sent a frame sealed with the real room secret from {} (not an author): tx {}", corto(&de), &hash[..10]));
+    let hash = super::mandar_desde(anvil, de, &sellado.para.direccion, &sellado.datos)?;
+    c.ok(format!("the harness sent a frame sealed with the real room secret from {} (not an author): tx {}", corto(de), &hash[..10]));
     Ok(hash)
 }
 

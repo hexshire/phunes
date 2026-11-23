@@ -24,7 +24,7 @@ use phunes_nucleo::{
     Wallet,
     juntador::{Junta, Juntador, Llave},
     sala5::{
-        Adjunto, Control, Cuerpo, ERROR_SOLO_AUTORES, Fin, Fusion, Hecho, Indice, LARGO_ID, LARGO_RESPUESTA, Lugar, MAX_AUDIO, MAX_IMAGEN,
+        Adjunto, Control, Cuerpo, Detector, ERROR_SOLO_AUTORES, Fin, Fusion, Hecho, Indice, LARGO_ID, LARGO_RESPUESTA, Lugar, MAX_AUDIO, MAX_IMAGEN,
         MAX_LADO, MAX_PLANTEL, MAX_TEXTO5, Recorrido, Tramo, largo_de_trozo,
     },
 };
@@ -2429,6 +2429,12 @@ impl Modelo {
         tramo_terminado(t.fin, self.cursores(s, true).0, self.cursores(s, false).0, cabeza)
     }
 
+    /// El detector del tramo de un pedido (de control o de contenido): lo que `cadena::revisar` usa para
+    /// tirar lo que no es de la sala antes de mirar firmas. `None` si la sala o el tramo ya no están.
+    pub fn detector(&self, id: u64, pedido: &Pedido) -> Option<Detector> {
+        self.ver(id)?.recorrido.detector(pedido.ficha.en)
+    }
+
     /// Paso 2: qué revisar en la dirección de control del tramo que se lee. `None` si no hay control
     /// que leer (tramo ya cerrado): ahí hay que llamar a `marcar_al_dia`, siempre.
     pub fn pedido_control(&self, id: u64, cabeza: u64) -> Option<Pedido> {
@@ -3535,6 +3541,7 @@ impl Modelo {
 #[cfg(test)]
 mod pruebas {
     use super::*;
+    use crate::remitente::Prueba;
 
     pub(super) const BASE: u64 = 8453;
     pub(super) const T0: u64 = 1_700_000_000;
@@ -3576,11 +3583,11 @@ mod pruebas {
 
     pub(super) fn carta(d: &Despacho, bloque: u64, indice: u64) -> Carta {
         let n = CUENTA.with(|c| c.replace(c.get() + 1));
-        Carta { de: d.de, datos: d.datos.clone(), bloque, indice, tx: format!("0x{n:064x}"), hora: T0 }
+        Carta { de: d.de, datos: d.datos.clone(), bloque, indice, tx: format!("0x{n:064x}"), hora: T0, prueba: Prueba::Falta }
     }
 
     pub(super) fn rev(hasta: u64, cartas: &[Carta]) -> R<Revision> {
-        Ok(Revision { hasta, firme: hasta, huella: Some(Huella { saldo: cartas.len() as u128, nonce: 0 }), cartas: cartas.to_vec() })
+        Ok(Revision { hasta, firme: hasta, huella: Some(Huella { saldo: cartas.len() as u128, nonce: 0 }), cartas: cartas.to_vec(), falsas: vec![] })
     }
 
     /// Una pasada entera sobre la cadena del tramo que lee la sala: control y después contenido.
@@ -4082,7 +4089,7 @@ mod pruebas {
         ana.sellar_envio(&envio, None, T0).unwrap();
         ana.enviado(&envio, "0xaaaa", T0);
         // El marco que se aplicó lo mandó la wallet de Bea (otra marca, otra tx).
-        let de_bea = Carta { de: dir(1), datos: vec![0xbe; 176], bloque: 120, indice: 0, tx: "0xbea".into(), hora: T0 };
+        let de_bea = Carta { de: dir(1), datos: vec![0xbe; 176], bloque: 120, indice: 0, tx: "0xbea".into(), hora: T0, prueba: Prueba::Falta };
         let leido = || Control::Mudanza { apodo: "bea".into(), a: destino };
         let s = ana.sala(a).unwrap();
         assert_eq!(evento_control(s, &de_bea, 0, leido(), T0), Some(envio.local));
@@ -4121,7 +4128,7 @@ mod pruebas {
         let p = m.pedido_control(id, 500).unwrap();
         assert_eq!((p.escaneado, p.hasta, p.vista, p.sin_dueno), (99, 500, None, true));
         assert_eq!(p.dir, m.ver(id).unwrap().recorrido.dir_control(0).unwrap());
-        m.aplicar_control(id, &p, Ok(Revision { hasta: 300, firme: 300, huella: None, cartas: vec![] }), 500, T0);
+        m.aplicar_control(id, &p, Ok(Revision { hasta: 300, firme: 300, huella: None, cartas: vec![], falsas: vec![] }), 500, T0);
         assert_eq!(m.lista_para_enviar(id, T0), Lista::Espera);
         assert!(!m.esta_al_dia(id, T0));
         assert_eq!((m.ver(id).unwrap().control_hasta, m.ver(id).unwrap().control_visto), (300, None));
@@ -4140,11 +4147,11 @@ mod pruebas {
         assert!(paso.fallo && paso.visible);
         assert_eq!(m.error_de(id), Some("timeout"));
         assert_eq!(m.lista_para_enviar(id, T0), Lista::Si);
-        m.aplicar_contenido(id, &p, Ok(Revision { hasta: 120, firme: 120, huella: None, cartas: vec![] }), 500, T0);
+        m.aplicar_contenido(id, &p, Ok(Revision { hasta: 120, firme: 120, huella: None, cartas: vec![], falsas: vec![] }), 500, T0);
         assert_eq!((m.ver(id).unwrap().escaneado_hasta, m.error_de(id)), (120, None));
         // Los cursores se asignan con lo que dice la revisión (nunca con el máximo).
         let p = m.pedido_contenido(id, 500).unwrap();
-        m.aplicar_contenido(id, &p, Ok(Revision { hasta: 110, firme: 110, huella: Some(Huella { saldo: 2, nonce: 0 }), cartas: vec![] }), 500, T0);
+        m.aplicar_contenido(id, &p, Ok(Revision { hasta: 110, firme: 110, huella: Some(Huella { saldo: 2, nonce: 0 }), cartas: vec![], falsas: vec![] }), 500, T0);
         assert_eq!((m.ver(id).unwrap().escaneado_hasta, m.ver(id).unwrap().huella_vista), (110, Some(Huella { saldo: 2, nonce: 0 })));
         assert!(m.saldos.is_empty());
         assert_eq!(m.lista_para_enviar(id, T0 + 19), Lista::Si);
@@ -4320,7 +4327,7 @@ mod pruebas {
 
         // Basura en la dirección de la sala no deja nada ni cambia nada más que el cursor.
         let antes = ana.ver(a).unwrap().historial.len();
-        let basura = Carta { de: [9; 20], datos: vec![7; 150], bloque: 121, indice: 0, tx: "0xff".into(), hora: 0 };
+        let basura = Carta { de: [9; 20], datos: vec![7; 150], bloque: 121, indice: 0, tx: "0xff".into(), hora: 0, prueba: Prueba::Falta };
         pasada(&mut ana, a, 122, T0, std::slice::from_ref(&basura), std::slice::from_ref(&basura));
         assert_eq!((ana.ver(a).unwrap().historial.len(), ana.ver(a).unwrap().escaneado_hasta), (antes, 122));
     }
@@ -4956,7 +4963,7 @@ mod pruebas {
                 let s = m.ver(id).unwrap();
                 (s.en, s.escaneado_hasta, s.control_hasta, s.huella_vista, s.control_visto, s.historial.len())
             };
-            let c = Carta { de: [9; 20], datos: vec![1; 120], bloque: 101, indice: 0, tx: "0xee".into(), hora: 0 };
+            let c = Carta { de: [9; 20], datos: vec![1; 120], bloque: 101, indice: 0, tx: "0xee".into(), hora: 0, prueba: Prueba::Falta };
             for p in control.iter() {
                 let paso = m.aplicar_control(id, p, rev(900, std::slice::from_ref(&c)), 900, T0);
                 assert!(paso.vieja && !paso.visible && !paso.fallo);
@@ -5067,7 +5074,7 @@ mod pruebas {
             let p = bea.pedido_control(b, 9000).unwrap();
             bea.aplicar_control(b, &p, rev(9000, std::slice::from_ref(&marco)), 9000, T0);
             let p = bea.pedido_contenido(b, 9000).unwrap();
-            bea.aplicar_contenido(b, &p, Ok(Revision { hasta: 119, firme: 119, huella: None, cartas: vec![] }), 9000, T0);
+            bea.aplicar_contenido(b, &p, Ok(Revision { hasta: 119, firme: 119, huella: None, cartas: vec![], falsas: vec![] }), 9000, T0);
             let s = bea.ver(b).unwrap();
             assert_eq!((s.en, s.escaneado_hasta, s.recorrido.tramos[0].fin), (0, 119, Some(Fin { bloque: 4000, indice: 0 })));
             (bea, b)
@@ -5151,7 +5158,7 @@ mod pruebas {
         assert_eq!((p.firme, p.escaneado, p.hasta, p.en_firme), (99, 99, 4000, true));
         // Una revisión que lo dio por revisado hasta el fin, pero firme solo hasta dos bloques antes (una
         // huella de la punta): el tramo no se deja, y se sigue pidiendo aunque la cabeza no se mueva.
-        let de_punta = Revision { hasta: 4000, firme: 3998, huella: Some(Huella { saldo: 7, nonce: 0 }), cartas: vec![] };
+        let de_punta = Revision { hasta: 4000, firme: 3998, huella: Some(Huella { saldo: 7, nonce: 0 }), cartas: vec![], falsas: vec![] };
         bea.aplicar_contenido(b, &p, Ok(de_punta), 4000, T0);
         let s = bea.ver(b).unwrap();
         assert_eq!((s.en, s.escaneado_hasta, s.huella_vista), (0, 4000, Some(Huella { saldo: 7, nonce: 0 })));
@@ -5159,7 +5166,7 @@ mod pruebas {
         assert_eq!((p.firme, p.escaneado, p.vista, p.hasta, p.en_firme), (3998, 4000, Some(Huella { saldo: 7, nonce: 0 }), 4000, true));
         assert!(!bea.marcar_al_dia(b, 4000, T0), "el tramo no se deja con la punta sin leer en firme");
         // Con todo firme hasta el fin, pasa al tramo siguiente (y lo firme de antes ya no vale).
-        bea.aplicar_contenido(b, &p, Ok(Revision { hasta: 4000, firme: 4000, huella: None, cartas: vec![] }), 4000, T0);
+        bea.aplicar_contenido(b, &p, Ok(Revision { hasta: 4000, firme: 4000, huella: None, cartas: vec![], falsas: vec![] }), 4000, T0);
         let s = bea.ver(b).unwrap();
         assert_eq!((s.en, s.escaneado_hasta, s.control_hasta), (1, 4999, 4999));
         assert!(bea.firmes.is_empty());
@@ -5169,35 +5176,35 @@ mod pruebas {
         m.red_arriba(BASE, 500, T0);
         assert_eq!(m.pedido_contenido(id, 500), None, "el contenido no pasa del control");
         let p = m.pedido_control(id, 500).unwrap();
-        m.aplicar_control(id, &p, Ok(Revision { hasta: 500, firme: 498, huella: Some(Huella::default()), cartas: vec![] }), 500, T0);
+        m.aplicar_control(id, &p, Ok(Revision { hasta: 500, firme: 498, huella: Some(Huella::default()), cartas: vec![], falsas: vec![] }), 500, T0);
         let p = m.pedido_control(id, 501).unwrap();
         assert_eq!((p.firme, p.escaneado, p.vista, p.en_firme), (498, 500, Some(Huella::default()), false));
         let p = m.pedido_contenido(id, 500).unwrap();
-        m.aplicar_contenido(id, &p, Ok(Revision { hasta: 500, firme: 498, huella: Some(Huella { saldo: 3, nonce: 0 }), cartas: vec![] }), 500, T0);
+        m.aplicar_contenido(id, &p, Ok(Revision { hasta: 500, firme: 498, huella: Some(Huella { saldo: 3, nonce: 0 }), cartas: vec![], falsas: vec![] }), 500, T0);
         // Con la cabeza quieta no hay nada que pedir; si se mueve, sí, desde lo firme (como en la pasada:
         // primero el control hasta la cabeza nueva, después el contenido).
         assert_eq!(m.pedido_contenido(id, 500), None);
         m.red_arriba(BASE, 501, T0);
         let control = m.pedido_control(id, 501).unwrap();
-        m.aplicar_control(id, &control, Ok(Revision { hasta: 501, firme: 499, huella: Some(Huella::default()), cartas: vec![] }), 501, T0);
+        m.aplicar_control(id, &control, Ok(Revision { hasta: 501, firme: 499, huella: Some(Huella::default()), cartas: vec![], falsas: vec![] }), 501, T0);
         let p = m.pedido_contenido(id, 500 + 1).unwrap();
         assert_eq!((p.firme, p.escaneado, p.vista), (498, 500, Some(Huella { saldo: 3, nonce: 0 })));
         // Una revisión puede dejar lo firme más abajo que lo revisado (lo bajado no explicó la huella).
-        m.aplicar_contenido(id, &p, Ok(Revision { hasta: 501, firme: 499, huella: Some(Huella { saldo: 3, nonce: 0 }), cartas: vec![] }), 501, T0);
+        m.aplicar_contenido(id, &p, Ok(Revision { hasta: 501, firme: 499, huella: Some(Huella { saldo: 3, nonce: 0 }), cartas: vec![], falsas: vec![] }), 501, T0);
         m.red_arriba(BASE, 502, T0);
         let control = m.pedido_control(id, 502).unwrap();
-        m.aplicar_control(id, &control, Ok(Revision { hasta: 502, firme: 500, huella: Some(Huella::default()), cartas: vec![] }), 502, T0);
+        m.aplicar_control(id, &control, Ok(Revision { hasta: 502, firme: 500, huella: Some(Huella::default()), cartas: vec![], falsas: vec![] }), 502, T0);
         assert_eq!(m.pedido_contenido(id, 502).map(|p| (p.firme, p.escaneado)), Some((499, 501)));
         // Un pedido de antes de un "leer de nuevo" no anota nada: lo firme es el de después.
         let viejo = m.pedido_contenido(id, 502).unwrap();
         m.releer(id, Some(300)).unwrap();
-        assert!(m.aplicar_contenido(id, &viejo, Ok(Revision { hasta: 502, firme: 502, huella: None, cartas: vec![] }), 502, T0).vieja);
+        assert!(m.aplicar_contenido(id, &viejo, Ok(Revision { hasta: 502, firme: 502, huella: None, cartas: vec![], falsas: vec![] }), 502, T0).vieja);
         // "Leer desde el bloque 300": justo desde ahí, no desde dos bloques antes.
         let p = m.pedido_contenido(id, 502).unwrap();
         assert_eq!((p.firme, p.escaneado, p.vista, p.hasta), (299, 299, None, 502));
         // Al abrir la app (lo mismo guardado, en otro `Modelo`): de lo firme no hay nada anotado. Se parte
         // del margen para atrás de lo revisado, sin bajar del piso, y sin la huella guardada.
-        m.aplicar_contenido(id, &p, Ok(Revision { hasta: 501, firme: 501, huella: Some(Huella { saldo: 3, nonce: 0 }), cartas: vec![] }), 502, T0);
+        m.aplicar_contenido(id, &p, Ok(Revision { hasta: 501, firme: 501, huella: Some(Huella { saldo: 3, nonce: 0 }), cartas: vec![], falsas: vec![] }), 502, T0);
         let abrir = |m: &Modelo| Modelo { almacen: serde_json::from_str(&serde_json::to_string(&m.almacen).unwrap()).unwrap(), ..Default::default() };
         let abierto = abrir(&m);
         assert_eq!(abierto.ver(id).unwrap().huella_vista, Some(Huella { saldo: 3, nonce: 0 }));
@@ -5368,7 +5375,7 @@ mod pruebas {
         // Una pasada buena corta la racha.
         let p = bea.pedido_contenido(b, 131).unwrap();
         assert_eq!(p.hasta, 120);
-        bea.aplicar_contenido(b, &p, Ok(Revision { hasta: 105, firme: 105, huella: None, cartas: vec![] }), 131, t);
+        bea.aplicar_contenido(b, &p, Ok(Revision { hasta: 105, firme: 105, huella: None, cartas: vec![], falsas: vec![] }), 131, t);
         assert_eq!(bea.fallas.get(&b), None);
 
         // Con la cadena viva callada no se saltea nunca: puede ser que no haya conexión.
@@ -5779,7 +5786,7 @@ mod pruebas {
         let cartas: Vec<Carta> = [con_nombre, se_va]
             .iter()
             .enumerate()
-            .map(|(i, x)| Carta { de: dir(1), datos: x.datos.clone(), bloque: 111, indice: i as u64, tx: format!("0x{:064x}", 0xbea0 + i), hora: T0 })
+            .map(|(i, x)| Carta { de: dir(1), datos: x.datos.clone(), bloque: 111, indice: i as u64, tx: format!("0x{:064x}", 0xbea0 + i), hora: T0, prueba: Prueba::Falta })
             .collect();
         let paso = pasada(&mut ana, a, 112, T0, &[], &cartas);
         assert_eq!(paso.nuevos, [Nuevo { de: dir(1), clase: Clase::Texto, texto: Some("hola".into()) }]);
@@ -5798,7 +5805,7 @@ mod pruebas {
         let s = ana.ver(a).unwrap();
         let sucesor = s.recorrido.preparar_mudanza(destino, 7000).unwrap();
         let marco = s.recorrido.sellar_mudanza(&s.yo(), "ana la admin", &sucesor).unwrap();
-        let carta = Carta { de: dir(7), datos: marco.datos, bloque: 120, indice: 0, tx: format!("0x{:064x}", 0xa7a), hora: T0 };
+        let carta = Carta { de: dir(7), datos: marco.datos, bloque: 120, indice: 0, tx: format!("0x{:064x}", 0xa7a), hora: T0, prueba: Prueba::Falta };
         pasada(&mut bea, b, 125, T0, std::slice::from_ref(&carta), &[]);
         let s = bea.ver(b).unwrap();
         assert_eq!(s.historial.iter().map(|e| (e.clase, e.lugar, e.wallet)).collect::<Vec<_>>(), [(Clase::Mudanza, Some(destino), Some(dir(7)))]);

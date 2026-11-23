@@ -22,7 +22,7 @@ pub use crate::envio::{Reenvio, audio_pendiente, imagen_pendiente, reintentar};
 pub use crate::vigia::despertar;
 
 /// La versión de la app (la del paquete para macOS la toma de acá: `app/instalar.sh`).
-pub const VERSION_APP: &str = "6.1.0";
+pub const VERSION_APP: &str = "6.1.1";
 
 const SIN_SALA: &str = "room is gone";
 const SIN_WALLET: &str = "wallet is gone";
@@ -725,7 +725,7 @@ mod pruebas {
 
     #[test]
     fn version_de_la_app() {
-        assert_eq!(VERSION_APP, "6.1.0");
+        assert_eq!(VERSION_APP, "6.1.1");
     }
 
     #[test]

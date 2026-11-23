@@ -8,6 +8,7 @@ pub mod imagenes;
 pub mod lectura;
 pub mod markdown;
 pub mod mcp;
+pub mod remitente;
 pub mod respaldo;
 pub mod sala;
 pub mod voz;
@@ -94,6 +95,36 @@ pub fn texto_de_a(c: &Corrida, de: &mut App, a: &mut App, wallet_de: &str, texto
     let quien = como.map(str::to_string).unwrap_or_else(|| corto(wallet_de));
     c.igual(v["quien"].as_str(), Some(quien.as_str()), format!("{}: receives \"{texto}\" from {quien}", a.rol))?;
     Ok(v)
+}
+
+/// Cuentas de prueba de anvil (de su frase de fábrica): anvil firma de verdad lo que mandan con
+/// `eth_sendTransaction`. (Con `anvil_impersonateAccount` la firma es de mentira, y el lector la tira.)
+pub const CUENTA_0: (&str, [u8; 32]) = ("0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266", clave("ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"));
+pub const CUENTA_1: (&str, [u8; 32]) = ("0x70997970C51812dc3A010C7d01b50e0d17dc79C8", clave("59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d"));
+
+const fn digito(c: u8) -> u8 {
+    if c >= b'a' { c - b'a' + 10 } else { c - b'0' }
+}
+
+const fn clave(h: &str) -> [u8; 32] {
+    let (b, mut k, mut i) = (h.as_bytes(), [0u8; 32], 0);
+    assert!(b.len() == 64, "una clave son 64 hex");
+    while i < 32 {
+        k[i] = digito(b[2 * i]) * 16 + digito(b[2 * i + 1]);
+        i += 1;
+    }
+    k
+}
+
+/// Manda 1 wei con `datos` a `para` desde una cuenta de anvil y espera que se mine. Devuelve el hash.
+pub fn mandar_desde(anvil: &Anvil, de: &str, para: &[u8; 20], datos: &[u8]) -> R<String> {
+    let hash = anvil.rpc(
+        "eth_sendTransaction",
+        json!([{ "from": de, "to": format!("0x{}", hex::encode(para)), "value": "0x1", "data": format!("0x{}", hex::encode(datos)) }]),
+    )?;
+    let hash = hash.as_str().ok_or("no tx hash")?.to_string();
+    crate::corrida::hasta(30, 300, "the frame mined", || anvil.tx(&hash).ok().filter(|t| !t["blockNumber"].is_null()))?;
+    Ok(hash)
 }
 
 /// El chain id de las suites: uno por suite, lejos de los de fábrica de la app.
