@@ -1,0 +1,35 @@
+[package]
+name = "phunes-cliente"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.91"
+description = "Phunes engine without a screen: state, encrypted store, chain reading, sending and signing. Used by the Phunes app and the Phunes MCP server."
+license = "MIT"
+publish = false
+
+[features]
+# El banco de pruebas (cadenas, reloj, tareas y guardado de mentira), para las pruebas de quien usa el motor.
+banco = []
+# La plataforma nativa: tokio (un solo hilo), reqwest con rustls (ring) y lo guardado en un archivo.
+nativo = ["dep:tokio", "dep:reqwest", "dep:rustls"]
+
+[dependencies]
+phunes-nucleo = { path = "../nucleo" }
+argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
+base64ct = { version = "1", features = ["alloc"] }
+chacha20poly1305 = "0.10"
+hex = "0.4"
+k256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+sha2 = "0.10"
+sha3 = "0.10"
+zeroize = { version = "1", features = ["serde"] }
+getrandom = "0.2"
+# Decodifica los JPEG que llegan, en grises y en color. Sin `std` ni SIMD: el mismo resultado en cada sistema.
+zune-jpeg = { version = "=0.5.15", default-features = false }
+reqwest = { version = "0.13", optional = true, default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "tls12", "logging"] }
+tokio = { version = "1", optional = true, features = ["rt", "time"] }
+

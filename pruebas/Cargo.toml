@@ -1,0 +1,18 @@
+[package]
+name = "phunes-pruebas"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+description = "Phunes end-to-end tests: real apps (headless) and the real MCP server against local anvil chains."
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "punta"
+path = "src/main.rs"
+
+[dependencies]
+hex = "0.4"
+# Para armar a mano, con el secreto de una invitación, el marco de alguien que no es autor (suite `canal`).
+phunes-nucleo = { path = "../nucleo" }
+serde_json = "1"

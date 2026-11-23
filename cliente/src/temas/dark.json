@@ -1,0 +1,29 @@
+{
+  "name": "dark",
+  "colors": {
+    "background": "#0f1317",
+    "surface": "#171c22",
+    "raised": "#222932",
+    "border": "#262d36",
+    "border_strong": "#3a4350",
+    "text": "#e5e8ec",
+    "muted": "#a2acb9",
+    "faint": "#727d8b",
+    "accent": "#4b8bf5",
+    "on_accent": "#ffffff",
+    "own": "#1e3a63",
+    "own_text": "#eef3fb",
+    "own_label": "#93bbff",
+    "other": "#1f262f",
+    "other_text": "#e5e8ec",
+    "other_label": "#5fc9b9",
+    "link": "#93bbff",
+    "selection": "#22344f",
+    "warning": "#f0b04a",
+    "danger": "#ff6b5f",
+    "success": "#4cc38a",
+    "overlay": "#000000b3"
+  },
+  "font": "system",
+  "radius": 12
+}

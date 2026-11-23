@@ -1,0 +1,29 @@
+{
+  "name": "classic",
+  "colors": {
+    "background": "#040b06",
+    "surface": "#0a1e10",
+    "raised": "#123a1e",
+    "border": "#123a1e",
+    "border_strong": "#167a38",
+    "text": "#b8ffc4",
+    "muted": "#5ed277",
+    "faint": "#2f8546",
+    "accent": "#39ff6a",
+    "on_accent": "#040b06",
+    "own": "#0d2614",
+    "own_text": "#b8ffc4",
+    "own_label": "#39ff6a",
+    "other": "#0a1e10",
+    "other_text": "#d9ffc8",
+    "other_label": "#8dffa4",
+    "link": "#d9ffc8",
+    "selection": "#1a4a28",
+    "warning": "#ffbf3f",
+    "danger": "#ff5a4e",
+    "success": "#39ff6a",
+    "overlay": "#040b06d1"
+  },
+  "font": "pixel",
+  "radius": 0
+}

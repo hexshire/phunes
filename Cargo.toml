@@ -1,0 +1,33 @@
+[workspace]
+resolver = "3"
+members = ["nucleo", "cliente", "mcp", "app", "pruebas"]
+
+[profile.release]
+strip = true
+lto = "thin"
+
+# Las pruebas (perfil dev) abren lo guardado con el Argon2 de verdad (64 MiB, 3 pasadas), que sin
+# optimizar tarda decenas de segundos, y arman JPEG y PNG de imágenes de prueba. Solo cambia la velocidad.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
+
+[profile.dev.package.phunes-cliente]
+opt-level = 2
+
+[profile.dev.package.image]
+opt-level = 3
+
+[profile.dev.package.png]
+opt-level = 3
+
+[profile.dev.package.fdeflate]
+opt-level = 3
+
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+
+[profile.dev.package.zune-jpeg]
+opt-level = 3
