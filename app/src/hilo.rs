@@ -61,6 +61,8 @@ pub enum Orden {
     /// Una nota de voz grabada (en una transacción o en varias).
     Audio { sala: u64, codec: u8, ds: u16, bytes: Vec<u8> },
     Zumbido { sala: u64 },
+    /// Saludar en una charla de a dos que espera la clave de la otra wallet (una transacción).
+    Saludar { sala: u64 },
     Reintentar { sala: u64, local: u64 },
     Responder { sala: u64, tx: String },
     NoResponder { sala: u64 },
@@ -76,6 +78,8 @@ pub enum Orden {
     // ── salas ──
     /// `canal`: solo esa wallet escribe (después se suman autores).
     Crear { nombre: String, cadena: u64, wallet: Eleccion, canal: bool },
+    /// Una charla de a dos con la wallet `con` (una dirección); `nombre` vacío = su nombre o su dirección.
+    CrearDirecto { nombre: String, cadena: u64, wallet: Eleccion, con: String },
     Unir { invitacion: Zeroizing<String>, nombre: String, wallet: Eleccion, nodo: String },
     Renombrar { sala: u64, nombre: String },
     Releer { sala: u64, desde: Option<u64> },
@@ -549,6 +553,7 @@ fn atender(pedido: Pedido, orden: Orden) {
             responder(pedido, r.map(Valor::Id));
         }
         Orden::Zumbido { sala } => responder(pedido, nada(motor::enviar_zumbido(sala))),
+        Orden::Saludar { sala } => responder(pedido, nada(motor::saludar(sala))),
         Orden::Reintentar { sala, local } => esperar(pedido, async move { Ok(Valor::Reenvio(motor::reintentar(sala, local).await)) }),
         Orden::Responder { sala, tx } => responder(pedido, nada(motor::responder(sala, &tx))),
         Orden::Acuse { sala, tx } => responder(pedido, nada(motor::enviar_acuse(sala, &tx))),
@@ -570,6 +575,9 @@ fn atender(pedido: Pedido, orden: Orden) {
             esperar(pedido, async move { Ok(Valor::Costo(costo::estimar(sala, &largos).await.and_then(|c| c.wei))) });
         }
         Orden::Crear { nombre, cadena, wallet, canal } => esperar(pedido, async move { motor::crear(&nombre, cadena, &wallet, canal).await.map(Valor::Id) }),
+        Orden::CrearDirecto { nombre, cadena, wallet, con } => {
+            esperar(pedido, async move { motor::crear_directo(&nombre, cadena, &wallet, &con).await.map(Valor::Id) })
+        }
         Orden::Unir { invitacion, nombre, wallet, nodo } => esperar(pedido, async move {
             let r = motor::unir(&invitacion, &nombre, &wallet, &nodo).await;
             if let Ok(Unido::Sala(u)) = &r {

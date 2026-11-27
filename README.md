@@ -42,8 +42,10 @@ You build both from this repository.
 
 ## Features
 
-- **Rooms and channels** on any EVM chain: Base, Optimism, Arbitrum One, Gnosis, Polygon, Ethereum and the
-  Base Sepolia and Sepolia test chains are built in; add any other with its chain id and a node.
+- **Rooms, channels and 1:1 chats** on any EVM chain: Base, Optimism, Arbitrum One, Gnosis, Polygon, Ethereum
+  and the Base Sepolia and Sepolia test chains are built in; add any other with its chain id and a node.
+- **1:1 chats** need no invite: you start one with the other person's wallet address, and only the private
+  keys of those two wallets can read or write it.
 - **End-to-end encrypted** with XChaCha20-Poly1305. Nodes and the chain see only ciphertext, padded so
   lengths leak little.
 - **Text with Markdown**: bold, italic, underline, strike, code, code blocks, quotes and lists, up to 16,000
@@ -138,20 +140,46 @@ versions: check this repository for them, and take them only from here, never fr
 The app has a built-in manual with a short FAQ ([`cliente/src/manual.md`](cliente/src/manual.md), no
 network needed): **settings → help**, or `?` on the password screen.
 
-## Rooms and channels
+## Rooms, channels and 1:1 chats
 
-|                          | Room                                        | Channel                                            |
-| ------------------------ | ------------------------------------------- | -------------------------------------------------- |
-| Who writes               | everyone with the invite                    | its authors only: 1 to 32 wallets, signed into the invite by the creator |
-| Who reads                | everyone with the invite                    | everyone with the invite                           |
-| Replies                  | yes                                         | between authors                                    |
-| Nudges, read marks, leave notices | yes                                | no                                                 |
-| `move`                   | creator                                     | creator (readers follow on their own)              |
-| `new key`, `remove`      | creator                                     | no: readers never send their key, so to cut them off, make a new channel |
-| Change who writes        | -                                           | creator: `add author` / `remove` in the channel's **ⓘ** |
+|                          | Room                                        | Channel                                            | 1:1 chat |
+| ------------------------ | ------------------------------------------- | -------------------------------------------------- | -------- |
+| How you get in           | the invite                                  | the invite                                         | no invite: the other wallet's address |
+| Who writes               | everyone with the invite                    | its authors only: 1 to 32 wallets, signed into the invite by the creator | the two wallets |
+| Who reads                | everyone with the invite                    | everyone with the invite                           | the two wallets |
+| Replies                  | yes                                         | between authors                                    | yes |
+| Nudges, read marks, leave notices | yes                                | no                                                 | yes |
+| `move`                   | creator                                     | creator (readers follow on their own)              | nobody |
+| `new key`, `remove`      | creator                                     | no: readers never send their key, so to cut them off, make a new channel | nobody |
+| Change who writes        | -                                           | creator: `add author` / `remove` in the channel's **ⓘ** | nobody |
 
 Readers of a channel see `read-only channel` instead of the message box. Frames in a channel from any
 sender who is not an author are dropped before decrypting. An MCP agent wallet can be an author.
+
+### 1:1 chats
+
+**+ new**, `kind` = `1:1 · only you and one address`, and the other person's wallet address in `their
+address`; they do the same with yours (`copy my address`), on the same chain. Each side builds the same chat
+on its own, and nothing secret is ever sent:
+
+- **Where**: an address that follows from the chain and the two wallet addresses (a hash with no private
+  key). Whoever knows both addresses can find it and see that those two wallets write to it, as with any
+  room both write to, but not what they say.
+- **Who**: a channel with exactly those two authors. Frames from any other wallet are dropped before
+  decrypting.
+- **The key**: HKDF of the secp256k1 ECDH of your wallet's private key and the other wallet's public key.
+  Both sides get the same secret, and only someone holding one of the two private keys can compute it.
+- **The other wallet's public key** comes from the signature of any transaction it sends to the chat.
+  Until there is one the chat waits (`Waiting for …`), reading that address from block 1 for its first
+  transaction (one query while nothing has arrived). One of the two presses `say hi · 1 tx`: a transaction
+  of 112 random bytes that nobody opens. The other side gets the key from it and can write; their first
+  message brings theirs. Encrypted frames can only start after that, so nothing is missed, whoever opens the
+  chat first.
+- **Nobody can change it**: its control key is a hash, not anyone's key, so no move, new key or author
+  change is ever valid. There is no invite to export. A backup carries the other address, the chain, the
+  block it reads from and the other wallet's public key; your wallet's key rebuilds the rest.
+- **Limits**: one 1:1 chat per pair of wallets per chain. The same wallet in several rooms or chats links
+  them on chain, as always, and whoever has your seed phrase can read your 1:1 chats.
 
 ## How it works
 
@@ -224,6 +252,9 @@ bytes of the original's transaction hash; the quote comes from each reader's own
 | 8, 9  | index, part   | one message in up to 20 transactions, up to 1 MB |
 | 10    | read mark     | the first 16 bytes of a message's transaction hash: "read up to here" |
 | 11    | authors       | control frame: a channel's new list of authors |
+
+A 1:1 chat's hello is not a frame: 112 random bytes, sent only so the other side gets the sender's public key
+from the transaction's signature.
 
 The full format, including the index and part layout, is documented at the top of
 [`nucleo/src/sala5.rs`](nucleo/src/sala5.rs).
@@ -316,6 +347,9 @@ address, when, how many transactions and roughly how big.
 - **The invite is the key.** Whoever has it reads the room from that key on, until the creator changes it.
 - **No forward secrecy.** A key change shuts out old invites and removed wallets; what was readable stays
   readable.
+- **A 1:1 chat's address follows from its two wallet addresses.** Whoever knows both can find it and see
+  that those two wallets write to it (not what they say). Its key never travels: only the two private keys
+  can compute it.
 - **Which wallets write to a room is public** (not what they say). The same wallet in several rooms links
   them. A new wallet per room keeps your rooms from being linked to each other.
 - **Public nodes and Blockscout see which address you watch**, your IP address and the transactions you
@@ -367,7 +401,7 @@ phrases never go through the conversation.
 
 | Tool                | What it does |
 | ------------------- | ------------ |
-| `list_rooms`        | the rooms, and for each whether it is a `channel` and whether this server `can_write` there |
+| `list_rooms`        | the rooms, and for each whether it is a `channel`, a 1:1 chat (`direct_with`) and whether this server `can_write` there |
 | `read_messages`     | a room's messages (1 to 100, default 20; `before` pages back) |
 | `wait_for_messages` | waits for new messages (1 to 120 seconds, default 60) |
 | `send_message`      | posts a text (Markdown, up to 16,000 bytes) from the agent wallet, optionally as a reply |

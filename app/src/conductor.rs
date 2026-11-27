@@ -392,6 +392,36 @@ fn atender(m: &mut Manejo, ctx: &Contexto, orden: &Value) -> Result<Value, Strin
             let wallet = m.h.state().foto().wallet.as_ref().map(|w| w.completa.clone()).unwrap_or_default();
             Ok(json!({ "invitacion": leida.invitacion, "archivo": archivo, "wallet": wallet, "nodo": leida.nodo }))
         }
+        "crear_directo" => {
+            // "+ new", kind 1:1, "their address" (`con`), la cadena, la wallet de la lista con esa dirección
+            // (`wallet`, si se pide), "create": sin invitación, queda elegida esperando su clave.
+            let con = texto(orden, "con")?;
+            m.tocar("+ new");
+            m.esperar("la ventana de sala nueva", |m| m.hay("new room"));
+            if let Some(n) = orden["nombre"].as_str() {
+                m.escribir("room name", n);
+            }
+            m.elegir("kind", &format!("{} · only you and one address", crate::vista::DIRECTO));
+            m.esperar("el campo de la dirección", |m| m.hay("their address"));
+            m.escribir("their address", con);
+            m.elegir("chain", &rotulo_cadena(orden));
+            if let Some(w) = orden["wallet"].as_str() {
+                let w = cadena::parsear_dir(w)?;
+                let rotulo = m.h.state().foto().wallets.iter().find(|x| x.direccion == w).map(|x| crate::vista::rotulo_de_opcion(&x.nombre, &x.direccion)).ok_or("not one of the wallets")?;
+                m.elegir("wallet", &rotulo);
+            }
+            m.tocar("create");
+            m.esperar("la charla elegida", |m| m.h.state().modal.is_none() && m.h.state().foto().elegida.as_ref().is_some_and(|s| s.cabecera.directo));
+            let f = m.h.state().foto();
+            let s = f.elegida.as_ref().ok_or("no chat")?;
+            Ok(json!({ "nombre": s.cabecera.nombre, "wallet": f.wallet.as_ref().map(|w| w.completa.clone()), "espera": s.barra == crate::vista::Barra::Espera }))
+        }
+        "saludar" => {
+            // "say hi · 1 tx" en la barra de una charla de a dos que espera; la barra pasa a "say hi again".
+            m.tocar("say hi · 1 tx");
+            m.esperar("el saludo", |m| m.hay("say hi again"));
+            Ok(json!(true))
+        }
         "unirse" => {
             // "join" → "choose file" con el archivo de invitación (el nodo que trae, si acá no hay uno).
             let ruta = texto(orden, "archivo")?;
@@ -880,7 +910,7 @@ fn atender(m: &mut Manejo, ctx: &Contexto, orden: &Value) -> Result<Value, Strin
             let v: Vec<Value> = mensajes(m).into_iter().filter(|b| b["tipo"] == "texto").collect();
             Ok(json!(v))
         }
-        "salas" => Ok(json!(m.h.state().foto().salas.iter().map(|s| json!({ "nombre": s.nombre, "vista": s.vista, "derecha": s.derecha, "no_leidos": s.no_leidos, "problema": s.problema, "elegida": s.elegida, "canal": s.canal })).collect::<Vec<_>>())),
+        "salas" => Ok(json!(m.h.state().foto().salas.iter().map(|s| json!({ "nombre": s.nombre, "vista": s.vista, "derecha": s.derecha, "no_leidos": s.no_leidos, "problema": s.problema, "elegida": s.elegida, "canal": s.canal, "directo": s.directo })).collect::<Vec<_>>())),
         "estado" => {
             // Lo que muestra la pantalla principal: la sala elegida (encabezado, barra), tu wallet, tus
             // nodos, la agenda, los temas.
@@ -888,7 +918,8 @@ fn atender(m: &mut Manejo, ctx: &Contexto, orden: &Value) -> Result<Value, Strin
             let elegida = f.elegida.as_ref().map(|s| {
                 json!({ "nombre": s.cabecera.nombre, "personas": s.cabecera.personas, "ancho": s.cabecera.ancho, "siempre": s.cabecera.siempre,
                         "bloqueada": s.cabecera.bloqueada, "sin_nodo": s.cabecera.sin_nodo, "cadena": s.cadena, "escribir": s.barra == crate::vista::Barra::Escribir,
-                        "solo_lectura": s.barra == crate::vista::Barra::SoloLectura, "autores": s.cabecera.autores })
+                        "solo_lectura": s.barra == crate::vista::Barra::SoloLectura, "autores": s.cabecera.autores,
+                        "espera": s.barra == crate::vista::Barra::Espera, "directo": s.cabecera.directo })
             });
             Ok(json!({
                 "elegida": elegida, "wallet": f.wallet.as_ref().map(|w| w.completa.clone()), "nodos": f.nodos, "agenda": f.agenda,

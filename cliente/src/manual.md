@@ -23,7 +23,7 @@ To fund a wallet, copy its address (`copy wallet` in the invite dialog, or `copy
 ### Create a room
 
 - Press `+ new`.
-- Type a room name (only you see it), pick a chain and a wallet. For a channel, set `kind` to `channel · only you can write`.
+- Type a room name (only you see it), pick a chain and a wallet. For a channel, set `kind` to `channel · only you can write`; for a chat with one person, `1:1 · only you and one address` (see 1:1 chats).
 - Press `create`. The invite dialog opens.
 
 ### Invite people
@@ -118,6 +118,18 @@ A channel is a room where only its authors write; everyone else with the invite 
 The creator is the first author. In `ⓘ`, under `authors`, the creator types a wallet address in `add author` and presses `add`, or presses `remove` next to an author (two taps). Each change is a transaction, like a move. An assistant's agent wallet can be an author too.
 
 A channel has no `new key` and no `remove` for readers: readers never sent their key, so a new one would reach none of them. To cut readers off, make a new channel. `move` works: readers follow.
+
+### 1:1 chats
+
+A 1:1 chat is between your wallet and one other address, and only those two wallets can read or write it. It has no invite: you need the other person's wallet address, and they need yours.
+
+- Press `+ new`, set `kind` to `1:1 · only you and one address` and paste their address in `their address`. Pick the chain and your wallet. The name is optional: empty uses their name or their address.
+- The other person does the same with your wallet's address, on the same chain (`copy my address` in the chat).
+- The chat needs the other wallet's key, which comes from any transaction it sends to the chat. Until then the message box says `Waiting for …`.
+- One of you presses `say hi · 1 tx`: the other gets that key and can write right away, and their first message brings theirs. It doesn't matter who opens the chat first or who says hi.
+- Then it is a chat like any other, with replies, read marks and nudges, and the line `… is here · only you two can read this chat`.
+
+Nobody can move a 1:1 chat, change its key or add anyone. Its address follows from the two wallet addresses: whoever knows both can see that those two wallets write to it, as with any room, but not what they say. A new 1:1 chat with the same person needs another wallet on one side.
 
 ### After a move or a new key
 
@@ -227,6 +239,10 @@ A node could still hide or delay messages, or misreport when they were sent. Phu
 ### Is there forward secrecy?
 
 No. Whoever gets an invite can read every message from that key on, old ones included. A new key shuts out old invites and removed people from then on, but what they could read stays readable.
+
+### Who can read a 1:1 chat?
+
+Only whoever holds the private key of one of its two wallets. Its secret comes from both wallets' keys (each side computes it with its own private key and the other's public key), it is never sent, and frames from any other wallet are dropped before opening them. Whoever has your seed phrase has your wallet, though, and with it your 1:1 chats.
 
 ### Can a reader post in a channel?
 

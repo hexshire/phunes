@@ -2,7 +2,9 @@
 //!
 //! Lleva las claves, no los mensajes (esos se vuelven a leer de la cadena): tus wallets, tu agenda,
 //! tus nodos, los temas que importaste y, por cada sala, su nombre, la wallet que usa, una invitación por
-//! cada tramo que este dispositivo tiene y, si la creaste acá, su semilla de control.
+//! cada tramo que este dispositivo tiene y, si la creaste acá, su semilla de control. Una charla de a dos
+//! no tiene invitación: lleva con quién es, su cadena, desde qué bloque se lee y, si ya está, la clave
+//! pública de la otra wallet (con tu wallet, eso la vuelve a armar).
 //!
 //! Texto: `PHUNES-BACKUP:` + Base64 de un sobre como el de lo guardado (cabecera || nonce ||
 //! XChaCha20-Poly1305), con la misma clave (la de tu contraseña y la sal de este dispositivo), un nonce
@@ -60,6 +62,21 @@ struct SalaR {
     /// La semilla de control, en hex: solo si la sala se creó en el dispositivo que exporta.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     semilla: Option<Zeroizing<String>>,
+    /// Una charla de a dos (desde 6.2; sin invitaciones: una versión anterior la saltea).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    directo: Option<DirectoR>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct DirectoR {
+    /// La otra wallet.
+    con: String,
+    cadena: u64,
+    /// Desde qué bloque se lee.
+    desde: u64,
+    /// La clave pública de la otra wallet (comprimida, en hex), si ya está.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    llave: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -253,6 +270,15 @@ impl Modelo {
                 wallet: cadena::hex_dir(&s.mi_wallet),
                 invitaciones: (0..s.recorrido.tramos.len()).filter_map(|t| s.recorrido.invitacion_de(t)).collect(),
                 semilla: s.recorrido.semilla_control.as_ref().filter(|_| s.recorrido.soy_admin()).map(|k| Zeroizing::new(hex::encode(&k[..]))),
+                directo: s.directo.as_ref().filter(|_| s.es_directo()).and_then(|d| {
+                    let t = s.recorrido.tramos.first()?;
+                    Some(DirectoR {
+                        con: cadena::hex_dir(&d.otro),
+                        cadena: t.lugar.chain_id,
+                        desde: t.desde_bloque,
+                        llave: d.llave().map(hex::encode),
+                    })
+                }),
             })
             .collect();
         let contenido = Contenido {
@@ -350,6 +376,9 @@ impl Modelo {
 
     /// Una sala del respaldo. `None` si no se pudo armar (no entra y no cambia nada).
     fn sumar_sala(&mut self, sala: &SalaR, disponibles: &[WalletLocal], ahora: u64) -> Option<Union> {
+        if let Some(d) = &sala.directo {
+            return self.sumar_directo(sala, d, disponibles, ahora);
+        }
         let recorrido = recorrido_de(sala)?;
         let direccion = cadena::parsear_dir(&sala.wallet).ok()?;
         let wallet = disponibles.iter().find(|w| w.direccion == direccion).or_else(|| self.almacen.wallet(&direccion))?.clone();
@@ -413,6 +442,64 @@ impl Modelo {
             acuses: vec![],
             creada: ahora,
             restaurando: true,
+            directo: None,
+        });
+        Some(Union::Nueva(id))
+    }
+
+    /// Una charla de a dos del respaldo: se arma de nuevo con su wallet (`Recorrido::directo`, que
+    /// comprueba que la clave pública sea de esa dirección). Si ya está con esa wallet y acá espera la
+    /// clave que el respaldo trae, la recibe. `None` si no se pudo armar.
+    fn sumar_directo(&mut self, sala: &SalaR, d: &DirectoR, disponibles: &[WalletLocal], ahora: u64) -> Option<Union> {
+        let direccion = cadena::parsear_dir(&sala.wallet).ok()?;
+        let wallet = disponibles.iter().find(|w| w.direccion == direccion).or_else(|| self.almacen.wallet(&direccion))?.clone();
+        let otro = cadena::parsear_dir(&d.con).ok()?;
+        let llave: Option<[u8; LARGO_LLAVE_PUBLICA]> = match &d.llave {
+            Some(h) => Some(hex::decode(h.trim_start_matches("0x")).ok()?.try_into().ok()?),
+            None => None,
+        };
+        let yo = Wallet { clave: wallet.clave.clone(), direccion };
+        // Sin su clave se espera como al crearla: desde el bloque 1.
+        let desde = if llave.is_some() { d.desde } else { 1 };
+        let recorrido = Recorrido::directo(d.cadena, desde, &yo, &otro, llave.as_ref()).ok()?;
+        let esta = self.almacen.salas.iter().find(|s| s.recorrido.id_sala == recorrido.id_sala && s.mi_wallet == direccion).map(|s| s.id);
+        if let Some(id) = esta {
+            let espera = self.ver(id)?.esperando().is_some();
+            return match llave {
+                Some(llave) if espera => self.instalar_llave(id, &llave, desde, ahora).then_some(Union::Actualizada(id)),
+                _ => Some(Union::YaEstaba(id)),
+            };
+        }
+        let base = match validar_nombre(&sala.nombre) {
+            Ok(()) => sala.nombre.trim().to_string(),
+            Err(_) => format!("direct {}", cadena::checksum(&otro).chars().take(8).collect::<String>()),
+        };
+        let nombre = self.almacen.nombre_de_sala_libre(&base);
+        let id = self.almacen.proximo_id + 1;
+        self.almacen.proximo_id = id;
+        self.almacen.anotar_wallet(wallet.clone(), ahora);
+        let antes = desde.saturating_sub(1);
+        self.almacen.salas.push(SalaLocal {
+            id,
+            nombre,
+            recorrido,
+            en: 0,
+            escaneado_hasta: antes,
+            huella_vista: None,
+            control_hasta: antes,
+            control_visto: None,
+            llaves: vec![],
+            anunciada: None,
+            intento: None,
+            mi_wallet: direccion,
+            mi_clave: wallet.clave,
+            frase: wallet.frase,
+            no_leidos: 0,
+            historial: vec![],
+            acuses: vec![],
+            creada: ahora,
+            restaurando: true,
+            directo: Some(Directo { otro, llave: llave.map(|l| l.to_vec()), saludo: None }),
         });
         Some(Union::Nueva(id))
     }
@@ -940,6 +1027,7 @@ mod pruebas {
             wallet: base.salas[0].wallet.clone(),
             invitaciones: base.salas[0].invitaciones.clone(),
             semilla: base.salas[0].semilla.clone(),
+            directo: None,
         };
         let importar = |c: &Contenido| {
             let mut m = Modelo::default();
@@ -1351,5 +1439,78 @@ mod pruebas {
         otro.importar_respaldo(abrir(&bea.exportar_respaldo(T0).unwrap()), T0).unwrap();
         let s = sala_de(&otro, "sala");
         assert!(s.es_canal() && !s.recorrido.soy_admin() && !s.puedo_escribir());
+    }
+
+    #[test]
+    fn charla_de_a_dos_en_el_respaldo() {
+        use phunes_nucleo::sala5::llave_publica;
+        vaciar_deposito();
+        let mut ana = Modelo::default();
+        con_clave(&mut ana);
+        let (bea, ceci) = (billetera(8).0, billetera(9).0);
+        let con_bea = ana.crear_directo("bea", BASE, billetera(7), &bea.direccion).unwrap();
+        let con_ceci = ana.crear_directo("ceci", BASE, billetera(7), &ceci.direccion).unwrap();
+        // Sin nombre: el de su dirección, y si ya está, "(2)". Todo entra en un solo guardado (sin
+        // quedar a medias como un canal común).
+        let sin_nombre = ana.crear_directo("", OPTIMISM, billetera(7), &bea.direccion).unwrap();
+        let otra_wallet = ana.crear_directo(" ", OPTIMISM, billetera(6), &bea.direccion).unwrap();
+        let corto = crate::modelo::corto(&bea.direccion);
+        assert_eq!(ana.ver(sin_nombre).unwrap().nombre, corto);
+        assert_eq!(ana.ver(otra_wallet).unwrap().nombre, format!("{corto} (2)"));
+        assert!(ana.ver(sin_nombre).unwrap().es_directo());
+        ana.borrar(sin_nombre).unwrap();
+        ana.borrar(otra_wallet).unwrap();
+        // Con bea ya hay clave (su primera tx, en el bloque 150); con ceci, todavía no.
+        let llave = llave_publica(&bea.clave).unwrap();
+        assert!(ana.instalar_llave(con_bea, &llave, 150, T0));
+        let texto = ana.exportar_respaldo(T0).unwrap();
+        let c = contenido(&texto);
+        let de = |nombre: &str| c.salas.iter().find(|s| s.nombre == nombre).unwrap();
+        // Sin invitaciones ni semilla: con quién, la cadena, desde dónde y, si está, la clave.
+        for (nombre, otro, desde, con_llave) in [("bea", &bea, 150, true), ("ceci", &ceci, 1, false)] {
+            let s = de(nombre);
+            assert!(s.invitaciones.is_empty() && s.semilla.is_none());
+            let d = s.directo.as_ref().unwrap();
+            assert_eq!((d.con.as_str(), d.cadena, d.desde), (cadena::hex_dir(&otro.direccion).as_str(), BASE, desde));
+            assert_eq!(d.llave.is_some(), con_llave);
+        }
+        assert_eq!(de("bea").directo.as_ref().unwrap().llave.as_deref(), Some(hex::encode(llave).as_str()));
+
+        // En otro dispositivo: las dos entran y se leen de nuevo; con bea ya se escribe.
+        let mut nuevo = Modelo::default();
+        con_clave(&mut nuevo);
+        let hecho = nuevo.importar_respaldo(abrir(&texto), T0).unwrap();
+        assert_eq!((hecho.nuevas, hecho.salteadas), (2, 0));
+        for (nombre, espera) in [("bea", None), ("ceci", Some(ceci.direccion))] {
+            let s = sala_de(&nuevo, nombre);
+            let original = ana.ver(if nombre == "bea" { con_bea } else { con_ceci }).unwrap();
+            assert!(s.es_directo() && s.restaurando);
+            assert_eq!(s.esperando(), espera);
+            assert_eq!(s.recorrido.id_sala, original.recorrido.id_sala);
+            // El secreto de la que espera es uno al azar, de cada dispositivo: no abre nada.
+            assert_eq!(s.vivo().unwrap().secreto == original.vivo().unwrap().secreto, espera.is_none(), "{nombre}");
+            assert_eq!(s.escaneado_hasta, original.vivo().unwrap().desde_bloque - 1);
+        }
+        // Otra vez: nada nuevo.
+        let hecho = nuevo.importar_respaldo(abrir(&texto), T0).unwrap();
+        assert_eq!((hecho.nuevas, hecho.actualizadas, hecho.salteadas), (0, 0, 0));
+        // Donde la charla con bea todavía espera, el respaldo trae su clave.
+        let mut atras = Modelo::default();
+        con_clave(&mut atras);
+        let espera = atras.crear_directo("la de bea", BASE, billetera(7), &bea.direccion).unwrap();
+        let hecho = atras.importar_respaldo(abrir(&texto), T0).unwrap();
+        assert_eq!(hecho.actualizadas, 1);
+        assert!(atras.ver(espera).unwrap().esperando().is_none());
+        assert_eq!(atras.ver(espera).unwrap().vivo().unwrap().secreto, ana.ver(con_bea).unwrap().vivo().unwrap().secreto);
+        // Una clave que no es de esa dirección, o una dirección que es una wallet propia: no entra.
+        let mut c = contenido(&texto);
+        c.salas.retain(|s| s.nombre == "bea");
+        c.salas[0].directo.as_mut().unwrap().llave = Some(hex::encode(llave_publica(&ceci.clave).unwrap()));
+        let mut otro = Modelo::default();
+        assert_eq!(otro.importar_respaldo(abrir(&cerrar(&c)), T0).unwrap().salteadas, 1);
+        c.salas[0].directo.as_mut().unwrap().llave = None;
+        c.salas[0].directo.as_mut().unwrap().con = c.salas[0].wallet.clone();
+        let mut otro = Modelo::default();
+        assert_eq!(otro.importar_respaldo(abrir(&cerrar(&c)), T0).unwrap().salteadas, 1);
     }
 }

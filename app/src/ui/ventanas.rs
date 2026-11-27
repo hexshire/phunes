@@ -33,10 +33,22 @@ pub struct Frase {
     texto: Option<Zeroizing<String>>,
 }
 
+/// Qué se crea en "new room".
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tipo {
+    /// Escriben todos los que tienen la invitación.
+    Sala,
+    /// Solo vos escribís (después se suman autores).
+    Canal,
+    /// Una charla de a dos con una dirección, sin invitación.
+    Directo,
+}
+
 pub struct Nueva {
     nombre: String,
-    /// `true`: un canal (solo vos escribís).
-    canal: bool,
+    tipo: Tipo,
+    /// En una charla de a dos: la dirección de la otra wallet.
+    con: String,
     cadena: u64,
     wallet: String,
     nombre_wallet: String,
@@ -206,6 +218,8 @@ pub struct Contacto {
 /// Qué hacer con la respuesta de algo que pidió una ventana.
 pub enum Espera {
     Crear,
+    /// Una charla de a dos: no tiene invitación que mostrar.
+    CrearDirecto,
     Unir,
     Renombrar,
     Releer,
@@ -273,7 +287,20 @@ fn wallet_de_fabrica(app: &App) -> String {
 
 pub(crate) fn abrir_nueva(app: &mut App) {
     let wallet = wallet_de_fabrica(app);
-    abrir(app, Modal::Nueva(Nueva { nombre: String::new(), canal: false, cadena: MEDIOS[0].1, wallet, nombre_wallet: String::new(), error: None, esperando: None, enfocar: true }));
+    abrir(
+        app,
+        Modal::Nueva(Nueva {
+            nombre: String::new(),
+            tipo: Tipo::Sala,
+            con: String::new(),
+            cadena: MEDIOS[0].1,
+            wallet,
+            nombre_wallet: String::new(),
+            error: None,
+            esperando: None,
+            enfocar: true,
+        }),
+    );
 }
 
 pub(crate) fn abrir_invitacion(app: &mut App, id: u64) {
@@ -550,13 +577,23 @@ fn enter(r: &egui::Response, ui: &Ui) -> bool {
 
 fn ventana_nueva(app: &mut App, ui: &mut Ui, v: &mut Nueva) {
     titulo(ui, "new room");
-    let r = comun::campo(ui, "room name", solo_vos(), &mut v.nombre, "");
+    let directo = v.tipo == Tipo::Directo;
+    let r = comun::campo(ui, "room name", solo_vos(), &mut v.nombre, if directo { "empty = their name" } else { "" });
     if std::mem::take(&mut v.enfocar) {
         r.request_focus();
     }
     let mut crear = enter(&r, ui);
-    let clases = [("room · everyone writes".to_string(), false), ("channel · only you can write".to_string(), true)];
-    comun::elegir(ui, "kind", Some("kind"), &clases, &mut v.canal);
+    let clases = [
+        ("room · everyone writes".to_string(), Tipo::Sala),
+        ("channel · only you can write".to_string(), Tipo::Canal),
+        (format!("{} · only you and one address", vista::DIRECTO), Tipo::Directo),
+    ];
+    comun::elegir(ui, "kind", Some("kind"), &clases, &mut v.tipo);
+    if v.tipo == Tipo::Directo {
+        let r = comun::campo(ui, "their address", Some(" · the wallet you write to"), &mut v.con, "0x…");
+        crear |= enter(&r, ui);
+        comun::texto(ui, vista::AYUDA_DIRECTO, Tono::Tenue, tam::S);
+    }
     let opciones = opciones_de_cadena(app, Some(v.cadena));
     comun::elegir(ui, "chain", Some("chain"), &opciones, &mut v.cadena);
     campo_wallet(app, ui, &mut v.wallet, &mut v.nombre_wallet);
@@ -571,7 +608,14 @@ fn ventana_nueva(app: &mut App, ui: &mut Ui, v: &mut Nueva) {
     if crear && v.esperando.is_none() {
         v.error = None;
         match eleccion_de(&v.wallet, &v.nombre_wallet) {
-            Ok(wallet) => v.esperando = Some(app.pedir(Orden::Crear { nombre: v.nombre.clone(), cadena: v.cadena, wallet, canal: v.canal }, EsperaApp::Ventana(Espera::Crear))),
+            Ok(wallet) if v.tipo == Tipo::Directo => {
+                let orden = Orden::CrearDirecto { nombre: v.nombre.clone(), cadena: v.cadena, wallet, con: v.con.trim().to_string() };
+                v.esperando = Some(app.pedir(orden, EsperaApp::Ventana(Espera::CrearDirecto)));
+            }
+            Ok(wallet) => {
+                let orden = Orden::Crear { nombre: v.nombre.clone(), cadena: v.cadena, wallet, canal: v.tipo == Tipo::Canal };
+                v.esperando = Some(app.pedir(orden, EsperaApp::Ventana(Espera::Crear)));
+            }
             Err(e) => v.error = Some(e),
         }
     }
@@ -835,6 +879,10 @@ fn ventana_sala(app: &mut App, ui: &mut Ui, v: &mut Sala) {
         };
         fila(ui, "chain", d.lugar.map(|l| vista::rotulo_cadena(l.chain_id)).unwrap_or_default());
         fila(ui, "room", d.lugar.map(|l| cadena::checksum(&l.direccion)).unwrap_or_default());
+        if let Some((quien, otro, con_llave)) = &d.directo {
+            fila(ui, "1:1 with", format!("{quien} · {}", cadena::checksum(otro)));
+            fila(ui, "their key", vista::rotulo_de_llave(*con_llave).into());
+        }
         ui.label(RichText::new("wallet").color(p.apagado).size(tam::S));
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
@@ -885,7 +933,11 @@ fn ventana_sala(app: &mut App, ui: &mut Ui, v: &mut Sala) {
         comun::error(ui, &v.mando.error);
     } else {
         ui.add_space(6.0);
-        let t = if d.canal { SOLO_QUIEN_CREO_CANAL } else { "Only the creator can move it or change the key." };
+        let t = match (&d.directo, d.canal) {
+            (Some(_), _) => vista::DIRECTO_FIJO,
+            (None, true) => SOLO_QUIEN_CREO_CANAL,
+            (None, false) => "Only the creator can move it or change the key.",
+        };
         comun::texto(ui, t, Tono::Tenue, tam::S);
     }
     if d.cadenas.len() > 1 {
@@ -934,8 +986,9 @@ fn ventana_sala(app: &mut App, ui: &mut Ui, v: &mut Sala) {
             0 => "delete room",
             1 if d.admin && d.canal => "sure? nobody else can move it or change its authors",
             1 if d.admin => "sure? nobody else can move it or change its key",
-            // Un canal no lleva aviso de salida.
-            1 if d.canal => "sure? deletes it here",
+            // Un canal no lleva aviso de salida, ni una charla de a dos que todavía no puede escribir.
+            1 if d.canal || d.directo.as_ref().is_some_and(|x| !x.2) => "sure? deletes it here",
+            1 if d.directo.is_some() => "sure? this tells them and deletes it here",
             1 => "sure? this tells the room and deletes it here",
             2 => "leaving…",
             _ => "delete anyway",
@@ -1585,6 +1638,15 @@ pub(crate) fn respuesta(app: &mut App, ctx: &egui::Context, pedido: Pedido, espe
         Espera::Crear => match r {
             Ok(Valor::Id(id)) if sigue => abrir_invitacion(app, id),
             Ok(_) => app.avisar("room created", false),
+            Err(e) => decir(app, sigue, e, poner_error),
+        },
+        Espera::CrearDirecto => match r {
+            Ok(_) => {
+                if sigue {
+                    cerrar(app);
+                }
+                app.avisar("1:1 chat created", false);
+            }
             Err(e) => decir(app, sigue, e, poner_error),
         },
         Espera::Unir => match r {

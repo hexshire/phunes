@@ -66,6 +66,7 @@ pub fn evento(agenda: &Almacen, e: &Entrada, tramos: &Tramos) -> Option<String> 
         (Clase::Enlace, _) if e.tramo > 0 && tramos.cadena(e.tramo - 1).is_none() => format!("new invite · {SIN_LO_ANTERIOR}"),
         (Clase::Enlace, _) => "new invite".into(),
         (Clase::Hueco, _) => "older messages unavailable".into(),
+        (Clase::Directo, _) => format!("{} is here · only you two can read this chat", agenda.quien_de(e)),
         (Clase::Texto | Clase::Audio | Clase::Imagen | Clase::Otro, _) => return None,
     })
 }
@@ -140,14 +141,47 @@ pub enum Barra {
     Bloqueo,
     /// Un canal donde esta wallet no es autora: solo se lee.
     SoloLectura,
+    /// Una charla de a dos que espera la clave de la otra wallet.
+    Espera,
 }
 
-pub fn barra_de(bloqueada: bool, puede_escribir: bool) -> Barra {
+pub fn barra_de(bloqueada: bool, puede_escribir: bool, esperando: bool) -> Barra {
     match (bloqueada, puede_escribir) {
         (true, _) => Barra::Bloqueo,
+        (false, false) if esperando => Barra::Espera,
         (false, false) => Barra::SoloLectura,
         (false, true) => Barra::Escribir,
     }
+}
+
+/// La marca de una charla de a dos en la lista y en el encabezado.
+pub const DIRECTO: &str = "1:1";
+/// Lo que dice "new room" de una charla de a dos.
+pub const AYUDA_DIRECTO: &str =
+    "No invite: only this wallet and theirs can read or write. They open a 1:1 chat with your wallet's address, on the same chain.";
+/// Lo que dice la ventana de una charla de a dos en lugar de quién puede cambiarla.
+pub const DIRECTO_FIJO: &str = "1:1: nobody can move it, change its key or add anyone.";
+
+/// "their key" en la ventana de una charla de a dos.
+pub fn rotulo_de_llave(con_llave: bool) -> &'static str {
+    if con_llave { "ok · only you two can read and write" } else { "waiting: they open a 1:1 chat with your address and one of you says hi" }
+}
+
+/// Lo que dice la barra de una charla de a dos que espera la clave de `quien`, según tu saludo.
+pub fn rotulo_de_espera(quien: &str, saludo: Saludo) -> String {
+    match saludo {
+        Saludo::No => format!("Waiting for {quien}. They open a 1:1 chat with your address; then one of you says hi."),
+        Saludo::Saliendo => "saying hi …".into(),
+        Saludo::Salio => format!("You said hi. {quien} can write as soon as they open a 1:1 chat with your address."),
+    }
+}
+
+/// Tu saludo en una charla de a dos que espera.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Saludo {
+    No,
+    Saliendo,
+    Salio,
 }
 
 /// La línea que reemplaza a la caja en un canal, para quien solo lee.
@@ -430,10 +464,13 @@ mod pruebas {
 
     #[test]
     fn barras_rotulos_y_textos() {
-        assert_eq!(barra_de(false, true), Barra::Escribir);
-        assert_eq!(barra_de(true, true), Barra::Bloqueo);
-        assert_eq!(barra_de(false, false), Barra::SoloLectura);
-        assert_eq!(barra_de(true, false), Barra::Bloqueo);
+        assert_eq!(barra_de(false, true, false), Barra::Escribir);
+        assert_eq!(barra_de(true, true, false), Barra::Bloqueo);
+        assert_eq!(barra_de(false, false, false), Barra::SoloLectura);
+        assert_eq!(barra_de(true, false, false), Barra::Bloqueo);
+        // Una charla de a dos sin la clave de la otra wallet.
+        assert_eq!(barra_de(false, false, true), Barra::Espera);
+        assert_eq!(barra_de(true, false, true), Barra::Bloqueo);
         let w = [0x62; 20];
         assert_eq!(rotulo_de_wallet("Hex", &w, Some(0)), format!("Hex · {} · no gas", corto(&w)));
         assert_eq!(rotulo_de_wallet("Hex", &w, None), format!("Hex · {}", corto(&w)));

@@ -182,8 +182,9 @@ fn item(ui: &mut Ui, p: &Paleta, s: &FilaSala) -> egui::Response {
     let derecha = if s.no_leidos { p.aviso } else { p.tenue };
     let g_der = ui.fonts_mut(|f| f.layout_no_wrap(s.derecha.clone(), egui::FontId::proportional(tam::XS), derecha));
     let ancho_der = g_der.size().x;
-    // Un canal lleva su marca al lado del nombre.
-    let marca = s.canal.then(|| ui.fonts_mut(|f| f.layout_no_wrap(vista::CANAL.into(), egui::FontId::proportional(tam::XS), p.tenue)));
+    // Un canal o una charla de a dos llevan su marca al lado del nombre.
+    let rotulo_marca = if s.canal { Some(vista::CANAL) } else if s.directo { Some(vista::DIRECTO) } else { None };
+    let marca = rotulo_marca.map(|t| ui.fonts_mut(|f| f.layout_no_wrap(t.into(), egui::FontId::proportional(tam::XS), p.tenue)));
     let ancho_marca = marca.as_ref().map_or(0.0, |g| g.size().x + 8.0);
     let nombre = recortado(ui, &s.nombre, tam::BASE, p.texto, adentro.width() - ancho_der - 8.0 - ancho_marca);
     let ancho_nombre = nombre.size().x;
@@ -233,6 +234,11 @@ fn chat(app: &mut App, ui: &mut Ui) {
         Barra::SoloLectura => {
             barra_linea(ui, &p, vista::SOLO_LECTURA, None, p.apagado);
         }
+        Barra::Espera => {
+            if let Some(e) = &sala.espera {
+                barra_espera(app, ui, sala.id, e);
+            }
+        }
     }
     egui::CentralPanel::default().frame(egui::Frame::new().fill(p.fondo)).show_inside(ui, |ui| mensajes(app, ui, &sala));
 }
@@ -256,6 +262,33 @@ fn barra_linea(ui: &mut Ui, p: &Paleta, texto: &str, boton: Option<&str>, color:
     tocado
 }
 
+/// La barra de una charla de a dos que espera la clave de la otra wallet: qué falta, tu dirección para
+/// pasársela y el saludo (una transacción).
+fn barra_espera(app: &mut App, ui: &mut Ui, id: u64, e: &crate::foto::Espera) {
+    let p = app.tema.paleta;
+    egui::TopBottomPanel::bottom("barra")
+        .show_separator_line(false)
+        .frame(egui::Frame::new().fill(p.superficie).inner_margin(egui::Margin::symmetric(16, 10)))
+        .show_inside(ui, |ui| {
+            linea_arriba(ui, &p);
+            ui.add(egui::Label::new(RichText::new(vista::rotulo_de_espera(&e.quien, e.saludo)).color(p.aviso)).wrap());
+            ui.add_space(6.0);
+            comun::fila(ui, 28.0, |ui| {
+                let (rotulo, se_puede) = match e.saludo {
+                    vista::Saludo::No => ("say hi · 1 tx", true),
+                    vista::Saludo::Saliendo => ("saying hi …", false),
+                    vista::Saludo::Salio => ("say hi again", true),
+                };
+                if comun::boton_de(ui, rotulo, Clase::Principal, true, se_puede).on_hover_text("sends one transaction to this chat: they get your key from it").clicked() {
+                    app.mandar(Orden::Saludar { sala: id });
+                }
+                if comun::chico(ui, "copy my address").clicked() {
+                    app.copiar(ui.ctx(), e.mi_direccion.clone(), "your address copied");
+                }
+            });
+        });
+}
+
 fn cabecera_sala(app: &mut App, ui: &mut Ui, id: u64, c: &Cabecera) {
     let p = app.tema.paleta;
     ui.horizontal_centered(|ui| {
@@ -265,7 +298,8 @@ fn cabecera_sala(app: &mut App, ui: &mut Ui, id: u64, c: &Cabecera) {
         let (r, _) = ui.allocate_exact_size(nombre.size(), Sense::hover());
         ui.painter().galley(r.min, nombre.clone(), p.texto);
         ui.painter().galley(r.min + egui::vec2(0.6, 0.0), nombre, p.texto);
-        ui.label(RichText::new(vista::rotulo_personas(c.personas, c.autores)).color(p.tenue).size(tam::S));
+        let personas = if c.directo { format!(" · {}", vista::DIRECTO) } else { vista::rotulo_personas(c.personas, c.autores) };
+        ui.label(RichText::new(personas).color(p.tenue).size(tam::S));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if comun::boton_icono(ui, comun::Icono::Info).on_hover_text("room").clicked() {
                 ventanas::abrir_sala(app, id);

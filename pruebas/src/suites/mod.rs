@@ -3,6 +3,7 @@
 pub mod abrir;
 pub mod acuses;
 pub mod canal;
+pub mod directo;
 pub mod humo;
 pub mod imagenes;
 pub mod lectura;

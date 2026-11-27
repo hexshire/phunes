@@ -12,7 +12,9 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 
-use phunes_cliente::modelo::{self, AudioLeido, Clase, De, Entrada, Estado, ImagenLeida, Lista, Modelo, Nuevo, SalaLocal, ahora, nombre_medio};
+use phunes_cliente::modelo::{
+    self, AudioLeido, Clase, De, ESPERANDO_CLAVE, Entrada, Estado, ImagenLeida, Lista, Modelo, Nuevo, SalaLocal, ahora, nombre_medio,
+};
 use phunes_cliente::motor::{self, Oyente, con, con_aviso};
 use phunes_cliente::{adjunto, cadena, costo, imagen, red};
 use phunes_nucleo::sala5::{FORMATO_1BIT, FORMATO_JPEG, FORMATO_JPEG_COLOR, MAX_TEXTO5, limpiar_texto};
@@ -195,7 +197,7 @@ pub fn lista() -> Vec<Herramienta> {
     vec![
         Herramienta {
             nombre: "list_rooms",
-            descripcion: "List the Phunes rooms this server can use: id, name, chain, people, unread messages, whether the room is synced, whether its wallet has enough gas to send, and whether it is a channel (only its authors write) and this server can write there.".into(),
+            descripcion: "List the Phunes rooms this server can use: id, name, chain, people, unread messages, whether the room is synced, whether its wallet has enough gas to send, whether it is a channel (only its authors write) or a 1:1 chat (`direct_with`: the only other wallet in it), and whether this server can write there.".into(),
             esquema: json!({ "type": "object", "properties": {}, "additionalProperties": false }),
             solo_lee: true,
         },
@@ -421,6 +423,7 @@ fn mensaje(m: &Modelo, e: &Entrada, respondidos: &HashMap<&str, &Entrada>) -> Va
         Clase::Enlace => ("event", Some("the room was updated from an invite".into())),
         Clase::Hueco => ("event", Some("part of the history could not be read".into())),
         Clase::Otro => ("event", Some("a kind of message this version does not know".into())),
+        Clase::Directo => ("event", Some("their key arrived: only you two can read and write this 1:1 chat".into())),
     };
     o.insert("kind".into(), json!(clase));
     if let Some(t) = texto {
@@ -540,6 +543,8 @@ async fn list_rooms(args: &Map<String, Value>) -> Result<Respuesta, String> {
                     _ => Value::Null,
                 };
                 let bloqueo = match m.lista_para_enviar(*id, t) {
+                    // Una charla de a dos sin la clave de la otra wallet: nadie escribe todavía.
+                    _ if s.esperando().is_some() => Some(ESPERANDO_CLAVE.to_string()),
                     Lista::No(motivo) => Some(motivo),
                     _ => None,
                 };
@@ -550,6 +555,7 @@ async fn list_rooms(args: &Map<String, Value>) -> Result<Respuesta, String> {
                     "chain_id": cadena,
                     "people": s.personas().len(),
                     "channel": s.es_canal(),
+                    "direct_with": s.con_quien().map(|w| cadena::checksum(&w)),
                     "can_write": s.puedo_escribir(),
                     "unread": no_leidos(s).len(),
                     "synced": m.esta_al_dia(*id, t),

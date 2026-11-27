@@ -25,7 +25,7 @@ use phunes_nucleo::{
     juntador::{Junta, Juntador, Llave},
     sala5::{
         Adjunto, Control, Cuerpo, Detector, ERROR_SOLO_AUTORES, Fin, Fusion, Hecho, Indice, LARGO_ID, LARGO_RESPUESTA, Lugar, MAX_AUDIO, MAX_IMAGEN,
-        MAX_LADO, MAX_PLANTEL, MAX_TEXTO5, Recorrido, Tramo, largo_de_trozo,
+        LARGO_LLAVE_PUBLICA, MAX_LADO, MAX_PLANTEL, MAX_TEXTO5, Recorrido, Tramo, largo_de_trozo,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -118,6 +118,8 @@ pub enum Clase {
     Imagen,
     /// Los autores de un canal cambiaron (`quienes`: los de ahora).
     Autores,
+    /// Una charla de a dos: llegó la clave de la otra wallet (`wallet`), y desde ahí se puede escribir.
+    Directo,
 }
 
 /// Lo que queda de una nota de voz en el historial (los bytes se vuelven a pedir por su tx).
@@ -444,6 +446,33 @@ impl Intento {
     }
 }
 
+/// Lo que se dice al intentar escribir en una charla de a dos antes de tener la clave de la otra wallet.
+pub const ESPERANDO_CLAVE: &str = "waiting for their key";
+
+/// Una charla de a dos (desde 6.2, `Recorrido::directo`): con qué wallet, y su clave pública cuando ya
+/// se la vio en la cadena.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Directo {
+    /// La otra wallet (la que escribiste al crearla).
+    #[serde(with = "hex20")]
+    pub otro: [u8; 20],
+    /// Su clave pública (secp256k1 comprimida, en hex), sacada de la firma de una tx suya a la dirección
+    /// de la charla. `None`: todavía no; mientras tanto se lee esa dirección buscando su primera tx, y
+    /// no se puede escribir.
+    #[serde(default, with = "hex_opcional", skip_serializing_if = "Option::is_none")]
+    pub llave: Option<Vec<u8>>,
+    /// La tx de tu último saludo, si ya saludaste (para decir que salió; se puede saludar de nuevo).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saludo: Option<String>,
+}
+
+impl Directo {
+    /// La clave pública del otro, si ya está (y tiene el largo de una).
+    pub fn llave(&self) -> Option<[u8; LARGO_LLAVE_PUBLICA]> {
+        self.llave.as_deref()?.try_into().ok()
+    }
+}
+
 /// Una persona de la sala.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Persona {
@@ -500,6 +529,9 @@ pub struct SalaLocal {
     /// la lectura llega a la cabeza en el último tramo (`Modelo::fin_de_restauracion`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub restaurando: bool,
+    /// Una charla de a dos (desde 6.2): con quién. `None` en una sala o un canal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directo: Option<Directo>,
 }
 
 impl SalaLocal {
@@ -779,14 +811,34 @@ impl SalaLocal {
         self.historial.iter().rposition(|e| e.pendiente() && e.clase == clase)
     }
 
-    /// ¿Es un canal (solo sus autores escriben)?
+    /// ¿Es un canal (solo sus autores escriben)? Una charla de a dos no cuenta como canal: las dos
+    /// escriben, con zumbidos, acuses y avisos de salida, como en una sala.
     pub fn es_canal(&self) -> bool {
-        self.recorrido.es_canal()
+        self.recorrido.es_canal() && !self.es_directo()
     }
 
-    /// ¿Tu wallet puede escribir acá? En una sala, sí; en un canal, si es autora.
+    /// ¿Es una charla de a dos?
+    pub fn es_directo(&self) -> bool {
+        self.directo.is_some() && self.recorrido.es_directo()
+    }
+
+    /// La otra wallet de una charla de a dos (`None` en una sala o un canal).
+    pub fn con_quien(&self) -> Option<[u8; 20]> {
+        self.directo.as_ref().filter(|_| self.es_directo()).map(|d| d.otro)
+    }
+
+    /// La otra wallet de una charla de a dos que todavía espera su clave (no se puede escribir).
+    pub fn esperando(&self) -> Option<[u8; 20]> {
+        self.directo.as_ref().filter(|d| d.llave().is_none()).map(|d| d.otro)
+    }
+
+    /// ¿Tu wallet puede escribir acá? En una sala, sí; en un canal, si es autora; en una charla de a dos,
+    /// cuando ya está la clave de la otra wallet.
     pub fn puedo_escribir(&self) -> bool {
-        !self.es_canal() || self.recorrido.autores().contains(&self.mi_wallet)
+        if self.directo.is_some() {
+            return self.es_directo() && self.esperando().is_none();
+        }
+        !self.recorrido.es_canal() || self.recorrido.autores().contains(&self.mi_wallet)
     }
 }
 
@@ -1022,6 +1074,9 @@ pub enum Carga {
     Zumbido,
     /// Un acuse de lectura hasta el mensaje con esa referencia (`referencia_de`). Tampoco deja entrada.
     Acuse(String),
+    /// Un saludo en una charla de a dos que espera la clave de la otra wallet (`sala5::saludo`): bytes al
+    /// azar, para que la otra tenga la tuya. No deja entrada (queda en `Directo::saludo`).
+    Saludo,
     /// El marco número `k` (0 = el índice) de la nota de voz o la imagen en varias transacciones de la
     /// entrada: qué es y su id están en ella; los bytes, en memoria (`audio::pendientes` o `imagen::pendientes`).
     Trozo(u8),
@@ -1130,6 +1185,26 @@ impl Pedido {
             hasta: self.hasta,
             en_firme: self.en_firme,
             piso: self.piso,
+        }
+    }
+}
+
+/// Qué deja pasar `cadena::revisar` en un pedido (`Modelo::filtro`), antes de mirar firmas.
+pub enum Filtro {
+    /// Los marcos de ese tramo (para el remitente que dice la fuente).
+    Detector(Detector),
+    /// Toda tx de esa wallet: una charla de a dos que espera su clave.
+    De([u8; 20]),
+    /// Nada (la sala o el tramo ya no están).
+    Nada,
+}
+
+impl Filtro {
+    pub fn deja(&self, de: &[u8; 20], datos: &[u8]) -> bool {
+        match self {
+            Filtro::Detector(d) => d.detecta(de, datos),
+            Filtro::De(otro) => de == otro,
+            Filtro::Nada => false,
         }
     }
 }
@@ -1255,6 +1330,8 @@ pub struct Modelo {
     /// Sala → la referencia de tu acuse de lectura que está saliendo (en memoria: el que vale es el que
     /// se lee de la cadena, `SalaLocal::acuses`). Se suelta si no sale.
     acuses_saliendo: HashMap<u64, String>,
+    /// Las charlas de a dos con un saludo tuyo puesto en cola que todavía no tiene tx (en memoria).
+    saludos_saliendo: HashSet<u64>,
     /// Sala → los trozos de los adjuntos en varias transacciones que se están juntando (en memoria;
     /// las partes que llegan antes que su índice esperan ahí, con lo que hay que anotar de ellas).
     juntadores: HashMap<u64, Juntador<Pieza>>,
@@ -1442,8 +1519,9 @@ fn evento_contenido(
     if matches!(cuerpo, Cuerpo::Indice(_) | Cuerpo::Parte(_)) {
         return evento_partes(s, carta, n, cuerpo, responde, hora, juntador, paso) || cambio;
     }
-    // En un canal no hay zumbidos ni acuses (ni de sus autores): no se miran.
-    if matches!(cuerpo, Cuerpo::Zumbido | Cuerpo::Acuse(_)) && s.recorrido.tramos.get(s.en).is_some_and(|t| !t.autores.is_empty()) {
+    // En un canal no hay zumbidos ni acuses (ni de sus autores): no se miran. En una charla de a dos, sí.
+    let canal = s.recorrido.tramos.get(s.en).is_some_and(|t| !t.autores.is_empty()) && !s.es_directo();
+    if matches!(cuerpo, Cuerpo::Zumbido | Cuerpo::Acuse(_)) && canal {
         return cambio;
     }
     // Un zumbido no es un mensaje: no deja entrada, no cuenta como no leído ni se ve en la lista de salas.
@@ -2008,7 +2086,11 @@ impl Modelo {
     /// el bloque del certificado. Su wallet queda en la lista, si no estaba (sin nombre = "wallet N").
     /// Guarda; si no se puede guardar, no queda ni la sala ni la wallet nueva.
     pub fn agregar(&mut self, nombre: &str, recorrido: Recorrido, wallet: impl Into<WalletLocal>) -> R<u64> {
-        let wallet: WalletLocal = wallet.into();
+        self.agregar_de(nombre, recorrido, wallet.into(), None)
+    }
+
+    /// `agregar`, con lo de una charla de a dos (si es una): entra todo junto en el mismo guardado.
+    fn agregar_de(&mut self, nombre: &str, recorrido: Recorrido, wallet: WalletLocal, directo: Option<Directo>) -> R<u64> {
         self.nombre_libre(nombre, None)?;
         if self.sala_de(&recorrido.id_sala).is_some() {
             return Err("already in this room".into());
@@ -2036,6 +2118,7 @@ impl Modelo {
             acuses: vec![],
             creada: ahora(),
             restaurando: false,
+            directo,
         });
         let wallets_antes = self.almacen.wallets.len();
         self.almacen.anotar_wallet(wallet, ahora());
@@ -2060,6 +2143,65 @@ impl Modelo {
         let wallet = wallet.into();
         let recorrido = Recorrido::nueva_canal(chain_id, cabeza, &[wallet.direccion]).map_err(|e| e.to_string())?;
         self.agregar(nombre, recorrido, wallet)
+    }
+
+    /// Charla de a dos nueva en esa cadena, entre la wallet elegida y `otro` (una dirección). Empieza
+    /// esperando la clave de `otro`: lee su dirección desde el bloque 1 (si nunca le llegó nada, es una
+    /// sola consulta) buscando la primera tx de `otro`, que puede ser de antes (si saludó primero). No
+    /// se puede con una wallet tuya, ni dos veces con el mismo par en la misma cadena. `nombre` vacío =
+    /// como agendaste a `otro`, o su dirección corta ("… (2)" si ya hay una sala que se llama así).
+    pub fn crear_directo(&mut self, nombre: &str, chain_id: u64, wallet: impl Into<WalletLocal>, otro: &[u8; 20]) -> R<u64> {
+        let wallet: WalletLocal = wallet.into();
+        if self.almacen.wallet(otro).is_some() || *otro == wallet.direccion {
+            return Err("that is one of your wallets".into());
+        }
+        let yo = Wallet { clave: wallet.clave.clone(), direccion: wallet.direccion };
+        let recorrido = Recorrido::directo(chain_id, 1, &yo, otro, None).map_err(|e| e.to_string())?;
+        if let Some(ya) = self.ver_por_id_sala(&recorrido.id_sala) {
+            return Err(format!("you already have a 1:1 chat with that address there: {}", ya.nombre));
+        }
+        let nombre = match nombre.trim() {
+            "" => {
+                let base = self.almacen.agendado(otro).map_or_else(|| corto(otro), str::to_string);
+                self.almacen.nombre_de_sala_libre(&base)
+            }
+            n => n.to_string(),
+        };
+        self.agregar_de(&nombre, recorrido, wallet, Some(Directo { otro: *otro, llave: None, saludo: None }))
+    }
+
+    fn ver_por_id_sala(&self, id_sala: &[u8; 16]) -> Option<&SalaLocal> {
+        self.sala_de(id_sala).and_then(|id| self.ver(id))
+    }
+
+    /// La charla de a dos `id` ya tiene la clave pública de la otra wallet (`llave`, que tiene que ser
+    /// suya), vista en su tx del bloque `bloque`: se arma con su secreto y se lee de nuevo desde ese
+    /// bloque (nada cifrado para la charla puede ser de antes: la otra wallet necesitó la tuya, que
+    /// salió después). Deja la línea `Clase::Directo` (con la hora y el bloque de esa tx). No guarda.
+    /// Devuelve si la instaló.
+    fn instalar_llave(&mut self, id: u64, llave: &[u8; LARGO_LLAVE_PUBLICA], bloque: u64, hora: u64) -> bool {
+        let Some(s) = self.sala(id) else { return false };
+        let Some(otro) = s.esperando() else { return false };
+        let Some(chain_id) = s.tramo().map(|t| t.lugar.chain_id) else { return false };
+        let Ok(recorrido) = Recorrido::directo(chain_id, bloque, &s.yo(), &otro, Some(llave)) else { return false };
+        if recorrido.id_sala != s.recorrido.id_sala {
+            return false;
+        }
+        s.recorrido = recorrido;
+        if let Some(d) = s.directo.as_mut() {
+            d.llave = Some(llave.to_vec());
+        }
+        s.historial.retain(|e| e.clase != Clase::Directo);
+        let mut e = Entrada::nueva(De::Otro, Clase::Directo, Estado::Recibido);
+        e.wallet = Some(otro);
+        e.hora = hora;
+        // Sin tx: la de esa primera tx puede ser la de un mensaje, que entra aparte al leer de nuevo.
+        e.bloque = Some(bloque);
+        s.historial.push(e);
+        s.pasar_a(0);
+        self.subir_generacion(id);
+        self.errores.remove(&id);
+        true
     }
 
     /// Pegar una invitación. Si la sala ya está, se fusiona (regla 4.6) y el nombre y la wallet no se
@@ -2435,6 +2577,17 @@ impl Modelo {
         self.ver(id)?.recorrido.detector(pedido.ficha.en)
     }
 
+    /// Lo que `cadena::revisar` entrega de un pedido: lo que pasa el detector de su tramo, o, en el
+    /// contenido de una charla de a dos que espera la clave de la otra wallet, toda tx de esa wallet
+    /// (de su firma sale la clave).
+    pub fn filtro(&self, id: u64, pedido: &Pedido) -> Filtro {
+        let Some(s) = self.ver(id) else { return Filtro::Nada };
+        match s.esperando() {
+            Some(otro) if s.tramo().is_some_and(|t| t.lugar.direccion == pedido.dir) => Filtro::De(otro),
+            _ => self.detector(id, pedido).map_or(Filtro::Nada, Filtro::Detector),
+        }
+    }
+
     /// Paso 2: qué revisar en la dirección de control del tramo que se lee. `None` si no hay control
     /// que leer (tramo ya cerrado): ahí hay que llamar a `marcar_al_dia`, siempre.
     pub fn pedido_control(&self, id: u64, cabeza: u64) -> Option<Pedido> {
@@ -2642,6 +2795,20 @@ impl Modelo {
             }
         };
         paso.visible = self.errores.remove(&id).is_some();
+        // Una charla de a dos que espera: la primera tx de la otra wallet (`revisar` ya comprobó su
+        // firma) trae su clave pública. Con eso la charla se arma y se lee de nuevo desde ahí.
+        if let Some(otro) = self.ver(id).and_then(SalaLocal::esperando) {
+            let primera = r.cartas.iter().filter(|c| c.de == otro).filter_map(|c| Some((c.prueba.llave()?, c))).min_by_key(|(_, c)| (c.bloque, c.indice));
+            if let Some((llave, c)) = primera {
+                let hora = if c.hora > 0 { c.hora } else { ahora };
+                if self.instalar_llave(id, &llave, c.bloque, hora) {
+                    paso.visible = true;
+                    self.guardar_anotando();
+                    self.ordenar();
+                    return paso;
+                }
+            }
+        }
         let propias: HashSet<[u8; 20]> = self.almacen.wallets.iter().map(|w| w.direccion).collect();
         let juntador = self.juntadores.entry(id).or_default();
         let Some(s) = self.almacen.salas.iter_mut().find(|s| s.id == id) else { return paso };
@@ -2769,11 +2936,64 @@ impl Modelo {
         self.preparar_respuesta(id, carga, adjunto, None)
     }
 
+    /// `rechazo`, y en una charla de a dos que espera la clave de la otra wallet, eso: no se escribe.
+    fn rechazo_al_escribir(&self, id: u64) -> Option<String> {
+        self.rechazo(id).or_else(|| self.ver(id)?.esperando().map(|_| ESPERANDO_CLAVE.to_string()))
+    }
+
+    /// Pone en cola un saludo en una charla de a dos que espera la clave de la otra wallet: una tx a su
+    /// dirección, de cuya firma la otra saca tu clave (y desde ahí te puede escribir). Mientras uno está
+    /// saliendo, otro no.
+    pub fn preparar_saludo(&mut self, id: u64) -> R<Envio> {
+        if let Some(motivo) = self.rechazo(id) {
+            return Err(motivo);
+        }
+        let s = self.ver(id).ok_or(SIN_SALA)?;
+        let d = s.directo.as_ref().filter(|_| s.es_directo()).ok_or("not a direct chat")?;
+        if d.llave().is_some() {
+            return Err("you can already write".into());
+        }
+        // Uno que ya salió se puede repetir (si el anterior se perdió); uno que está saliendo, no.
+        if self.saludos_saliendo.contains(&id) {
+            return Err("already saying hi".into());
+        }
+        let local = self.local_nuevo();
+        // Cuenta como saliendo desde ya (si no sale, se suelta).
+        self.saludos_saliendo.insert(id);
+        Ok(Envio { id, local, carga: Carga::Saludo })
+    }
+
+    /// ¿Tu saludo en esa charla está saliendo? (puesto en cola y todavía sin tx)
+    pub fn saludando(&self, id: u64) -> bool {
+        self.saludos_saliendo.contains(&id)
+    }
+
+    /// El saludo de esa charla no salió (o revirtió, o no se confirmó): se puede saludar de nuevo.
+    /// `tx`: solo si el que está anotado es ese.
+    pub fn soltar_saludo(&mut self, id: u64, tx: Option<&str>) {
+        self.saludos_saliendo.remove(&id);
+        let Some(d) = self.sala(id).and_then(|s| s.directo.as_mut()) else { return };
+        if tx.is_none_or(|tx| d.saludo.as_deref() == Some(tx)) && d.saludo.take().is_some() {
+            self.guardar_anotando();
+        }
+    }
+
+    /// `sellar_envio` de un saludo: bytes al azar a la dirección de la charla, desde tu wallet.
+    fn sellar_saludo(&mut self, envio: &Envio) -> R<Despacho> {
+        let s = self.ver(envio.id).ok_or(SIN_SALA)?;
+        if s.esperando().is_none() {
+            return Err("you can already write".into());
+        }
+        let lugar = s.tramo().ok_or(SIN_SALA)?.lugar;
+        let datos = phunes_nucleo::sala5::saludo().map_err(|e| e.to_string())?;
+        Ok(Despacho { chain_id: lugar.chain_id, para: lugar.direccion, datos, de: s.mi_wallet, clave: s.mi_clave.clone() })
+    }
+
     /// Pone en cola un acuse de lectura hasta el mensaje de esa sala cuya tx es `tx`: uno de otra persona
     /// que ya está en la cadena (`Entrada::acusable`) y que va después del último que marcaste. No deja
     /// entrada; hasta que la lectura lo vea, cuenta como saliendo (`leido_hasta`).
     pub fn preparar_acuse(&mut self, id: u64, tx: &str) -> R<Envio> {
-        if let Some(motivo) = self.rechazo(id) {
+        if let Some(motivo) = self.rechazo_al_escribir(id) {
             return Err(motivo);
         }
         let s = self.ver(id).ok_or(SIN_SALA)?;
@@ -2811,7 +3031,7 @@ impl Modelo {
     /// cadena (`Entrada::respondible`). La referencia queda en la entrada: de ahí la toma el sellado, y
     /// así un reenvío la conserva.
     pub fn preparar_respuesta(&mut self, id: u64, carga: Carga, adjunto: Option<&[u8]>, a: Option<&str>) -> R<Envio> {
-        if let Some(motivo) = self.rechazo(id) {
+        if let Some(motivo) = self.rechazo_al_escribir(id) {
             return Err(motivo);
         }
         let canal = self.ver(id).ok_or(SIN_SALA)?;
@@ -2865,7 +3085,9 @@ impl Modelo {
                 e.imagen = Some(Foto { formato: *formato, ancho: *ancho, alto: *alto, bytes: largo as u32 });
             }
             Carga::Salida | Carga::Zumbido => return Ok(Envio { id, local, carga }),
-            Carga::Mudanza | Carga::Clave | Carga::Autores | Carga::Trozo(_) | Carga::Acuse(_) => return Err("unsupported message".into()),
+            Carga::Mudanza | Carga::Clave | Carga::Autores | Carga::Trozo(_) | Carga::Acuse(_) | Carga::Saludo => {
+                return Err("unsupported message".into());
+            }
         }
         e.wallet = Some(s.mi_wallet);
         e.tramo = s.vivo().map_or(0, |t| t.n);
@@ -2881,7 +3103,7 @@ impl Modelo {
     /// sin esperar recibos). `datos` = el adjunto entero (no se guarda acá: el que llama lo deja en
     /// memoria). `a`: la tx del mensaje al que responde (va en el índice, como en `preparar_respuesta`).
     pub fn preparar_largo(&mut self, id: u64, adjunto: Adjunto, datos: &[u8], a: Option<&str>) -> R<Vec<Envio>> {
-        if let Some(motivo) = self.rechazo(id) {
+        if let Some(motivo) = self.rechazo_al_escribir(id) {
             return Err(motivo);
         }
         if !self.ver(id).ok_or(SIN_SALA)?.puedo_escribir() {
@@ -2936,6 +3158,13 @@ impl Modelo {
             Lista::Espera => return Err(SIN_SINCRONIZAR.into()),
             Lista::No(motivo) => return Err(motivo),
         }
+        if envio.carga == Carga::Saludo {
+            return self.sellar_saludo(envio);
+        }
+        // Una charla de a dos sin la clave de la otra wallet no sella nada más: su secreto es de mentira.
+        if self.ver(envio.id).and_then(SalaLocal::esperando).is_some() {
+            return Err(ESPERANDO_CLAVE.into());
+        }
         if matches!(envio.carga, Carga::Mudanza | Carga::Clave | Carga::Autores) {
             return self.sellar_control(envio);
         }
@@ -2945,8 +3174,8 @@ impl Modelo {
         let s = self.sala(envio.id).ok_or(SIN_SALA)?;
         let n_vivo = s.vivo().ok_or(SIN_SALA)?.n;
         // S4: la llave va hasta que la cadena la muestre en este tramo. El admin no la anuncia, y en un
-        // canal no sirve (no cambia la clave).
-        let con_llave = !s.recorrido.soy_admin() && !s.es_canal() && s.anunciada != Some(n_vivo);
+        // canal o en una charla de a dos no sirve (no cambian la clave).
+        let con_llave = !s.recorrido.soy_admin() && !s.recorrido.es_canal() && s.anunciada != Some(n_vivo);
         let cuerpo = match &envio.carga {
             Carga::Texto(texto) => Cuerpo::Texto(texto.clone()),
             Carga::Audio { codec, ds } => {
@@ -2960,7 +3189,7 @@ impl Modelo {
             },
             Carga::Zumbido => Cuerpo::Zumbido,
             Carga::Acuse(referencia) => Cuerpo::Acuse(referencia_cruda(referencia).ok_or(NO_ACUSABLE)?),
-            Carga::Salida | Carga::Mudanza | Carga::Clave | Carga::Autores | Carga::Trozo(_) => Cuerpo::Salida,
+            Carga::Salida | Carga::Mudanza | Carga::Clave | Carga::Autores | Carga::Trozo(_) | Carga::Saludo => Cuerpo::Salida,
         };
         // La respuesta va en la entrada (ahí la dejó `preparar_respuesta`). Una referencia guardada que
         // no se puede leer no sale como un mensaje suelto: el envío falla.
@@ -2994,7 +3223,7 @@ impl Modelo {
         use phunes_nucleo::sala5::Parte;
         let s = self.sala(envio.id).ok_or(SIN_SALA)?;
         let n_vivo = s.vivo().ok_or(SIN_SALA)?.n;
-        let con_llave = k == 0 && !s.recorrido.soy_admin() && !s.es_canal() && s.anunciada != Some(n_vivo);
+        let con_llave = k == 0 && !s.recorrido.soy_admin() && !s.recorrido.es_canal() && s.anunciada != Some(n_vivo);
         let e = s.historial.iter().rev().find(|e| e.local == Some(envio.local)).ok_or("message is gone")?;
         let (Some(p), Some(que)) = (&e.partes, e.adjunto()) else { return Err("message is gone".into()) };
         let gone = if e.clase == Clase::Audio { "voice note is gone: record again" } else { "image is gone: pick it again" };
@@ -3098,6 +3327,15 @@ impl Modelo {
     /// lectura ya la confirmó, o ya volvió a la cola, no se toca.
     pub fn enviado(&mut self, envio: &Envio, tx: &str, ahora: u64) {
         let Some(s) = self.sala(envio.id) else { return };
+        // Un saludo queda en la charla (no tiene entrada).
+        if envio.carga == Carga::Saludo {
+            if let Some(d) = s.directo.as_mut() {
+                d.saludo = Some(tx.to_string());
+            }
+            self.saludos_saliendo.remove(&envio.id);
+            self.guardar_anotando();
+            return;
+        }
         // En varias transacciones: lo mismo, con el marco.
         if let Carga::Trozo(k) = envio.carga {
             let Some(e) = s.entrada_local(envio.local) else { return };
@@ -3160,6 +3398,11 @@ impl Modelo {
         // Un acuse no tiene entrada: deja de contar como saliendo.
         if let Carga::Acuse(referencia) = &envio.carga {
             self.soltar_acuse(envio.id, referencia);
+            return true;
+        }
+        // Un saludo tampoco: se puede saludar de nuevo.
+        if envio.carga == Carga::Saludo {
+            self.soltar_saludo(envio.id, None);
             return true;
         }
         let Some(s) = self.sala(envio.id) else { return false };

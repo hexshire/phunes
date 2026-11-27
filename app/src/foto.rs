@@ -41,6 +41,8 @@ pub struct FilaSala {
     pub elegida: bool,
     /// Es un canal (solo sus autores escriben).
     pub canal: bool,
+    /// Es una charla de a dos.
+    pub directo: bool,
 }
 
 /// El encabezado de la sala elegida.
@@ -61,6 +63,18 @@ pub struct Cabecera {
     pub invita: bool,
     /// Un canal: cuántos autores tiene.
     pub autores: Option<usize>,
+    /// Una charla de a dos.
+    pub directo: bool,
+}
+
+/// Una charla de a dos que espera la clave de la otra wallet: lo que dice su barra.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Espera {
+    /// Cómo se llama la otra wallet (o su dirección corta).
+    pub quien: String,
+    /// Tu dirección entera: la que la otra persona necesita.
+    pub mi_direccion: String,
+    pub saludo: vista::Saludo,
 }
 
 /// La cita de un mensaje que responde a otro.
@@ -136,6 +150,8 @@ pub struct SalaVista {
     pub filas: Vec<Fila>,
     /// Lo que va debajo de los mensajes.
     pub barra: Barra,
+    /// Con `Barra::Espera`: lo que dice.
+    pub espera: Option<Espera>,
     /// A qué responde lo próximo que se mande.
     pub respondiendo: Option<Cita>,
     pub saldo: Option<u128>,
@@ -195,6 +211,8 @@ pub struct DetalleSala {
     pub canal: bool,
     /// Los autores de un canal: cómo se llama cada uno y su wallet.
     pub autores: Vec<(String, [u8; 20])>,
+    /// Una charla de a dos: cómo se llama la otra wallet, su dirección y si ya está su clave.
+    pub directo: Option<(String, [u8; 20], bool)>,
 }
 
 /// Todo lo que la pantalla dibuja.
@@ -301,6 +319,7 @@ pub fn filas_de_salas(m: &Modelo) -> Vec<FilaSala> {
                 (Some(e), _) => format!("! {e}"),
                 (None, Some(e)) => vista::resumen(&m.almacen, e, &Tramos::de(s)),
                 (None, None) if m.saldos.get(&s.id) == Some(&0) => "no gas".into(),
+                (None, None) if s.esperando().is_some() => modelo::ESPERANDO_CLAVE.into(),
                 (None, None) => "no messages".into(),
             };
             let derecha = match (s.no_leidos, s.ultima_actividad()) {
@@ -317,6 +336,7 @@ pub fn filas_de_salas(m: &Modelo) -> Vec<FilaSala> {
                 problema: problema.is_some(),
                 elegida: m.sel == Some(s.id),
                 canal: s.es_canal(),
+                directo: s.es_directo(),
             }
         })
         .collect()
@@ -324,7 +344,7 @@ pub fn filas_de_salas(m: &Modelo) -> Vec<FilaSala> {
 
 /// Lo que va debajo de los mensajes de esa sala.
 pub fn barra_de_sala(s: &modelo::SalaLocal) -> Barra {
-    vista::barra_de(s.recorrido.bloqueo.is_some(), s.puedo_escribir())
+    vista::barra_de(s.recorrido.bloqueo.is_some(), s.puedo_escribir(), s.esperando().is_some())
 }
 
 fn cabecera(m: &Modelo, s: &modelo::SalaLocal) -> Cabecera {
@@ -347,8 +367,10 @@ fn cabecera(m: &Modelo, s: &modelo::SalaLocal) -> Cabecera {
         tono,
         sin_nodo: m.lector(cadena).is_none().then_some(cadena),
         otras: m.total_no_leidos().saturating_sub(s.no_leidos),
-        invita: !bloqueada,
+        // Una charla de a dos no tiene invitación.
+        invita: !bloqueada && !s.es_directo(),
         autores: s.es_canal().then(|| s.recorrido.autores().len()),
+        directo: s.es_directo(),
     }
 }
 
@@ -431,12 +453,22 @@ pub fn sala_vista(m: &Modelo, s: &modelo::SalaLocal, respondiendo: Option<&str>)
         })));
     }
     let respondiendo = respondiendo.and_then(modelo::referencia_de).and_then(|r| s.respondido(r)).map(|e| vista::cita_de(a, e));
+    let espera = s.esperando().filter(|_| barra == Barra::Espera).map(|otro| Espera {
+        quien: a.quien(&otro),
+        mi_direccion: cadena::checksum(&s.mi_wallet),
+        saludo: match s.directo.as_ref().and_then(|d| d.saludo.as_ref()) {
+            _ if m.saludando(s.id) => vista::Saludo::Saliendo,
+            Some(_) => vista::Saludo::Salio,
+            None => vista::Saludo::No,
+        },
+    });
     SalaVista {
         id: s.id,
         cadena: s.lugar().map(|l| l.chain_id).unwrap_or_default(),
         cabecera: cabecera(m, s),
         filas,
         barra,
+        espera,
         respondiendo,
         saldo: m.saldos.get(&s.id).copied(),
         imagenes: s.historial.iter().filter(|e| e.clase == Clase::Imagen && e.imagen.is_some()).cloned().collect(),
@@ -478,6 +510,7 @@ pub fn detalle(m: &Modelo, id: u64, cambio: Option<Cambio>) -> Option<DetalleSal
         dirs,
         canal: s.es_canal(),
         autores: s.recorrido.autores().iter().map(|w| (a.quien(w), *w)).collect(),
+        directo: s.con_quien().map(|otro| (a.quien(&otro), otro, s.esperando().is_none())),
     })
 }
 

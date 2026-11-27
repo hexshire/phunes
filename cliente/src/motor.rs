@@ -22,7 +22,7 @@ pub use crate::envio::{Reenvio, audio_pendiente, imagen_pendiente, reintentar};
 pub use crate::vigia::despertar;
 
 /// La versión de la app (la del paquete para macOS la toma de acá: `app/instalar.sh`).
-pub const VERSION_APP: &str = "6.1.1";
+pub const VERSION_APP: &str = "6.2.0";
 
 const SIN_SALA: &str = "room is gone";
 const SIN_WALLET: &str = "wallet is gone";
@@ -313,6 +313,38 @@ pub async fn crear(nombre: &str, chain_id: u64, wallet: &Eleccion, canal: bool) 
     Ok(id)
 }
 
+/// Charla de a dos nueva en esa cadena (desde 6.2): entre una wallet de la lista (o una nueva) y `otro`,
+/// una dirección (0x y 40 hex). Solo esas dos wallets la leen y escriben, y no tiene invitación: la otra
+/// persona crea la suya con tu dirección. `nombre` vacío = como agendaste a `otro`, o su dirección corta.
+/// Empieza esperando la clave de `otro` (`SalaLocal::esperando`): llega con su primera tx a la charla
+/// (su saludo, `saludar`, o un mensaje si ya tenía la tuya).
+pub async fn crear_directo(nombre: &str, chain_id: u64, wallet: &Eleccion, otro: &str) -> R<u64> {
+    let otro = cadena::parsear_dir(otro)?;
+    // Sin nombre, el de `otro` (lo pone `Modelo::crear_directo`); con uno, que esté libre antes de pedir nada.
+    if !nombre.trim().is_empty() {
+        con(|m| m.nombre_libre(nombre, None))?;
+    }
+    let wallet = con(|m| m.elegir(wallet))?;
+    // El nodo tiene que andar (y ser de esa cadena) antes de que la charla entre.
+    let l = nodo_de(chain_id).await?;
+    cadena::cabeza(&l).await?;
+    let id = con(|m| m.crear_directo(nombre, chain_id, wallet, &otro))?;
+    vigia::despertar();
+    tocar();
+    Ok(id)
+}
+
+/// Saluda en una charla de a dos que espera la clave de la otra wallet: una tx a la dirección de la
+/// charla (bytes al azar que nadie abre). De su firma la otra persona saca tu clave, y desde ahí te puede
+/// escribir; con su primer mensaje te llega la suya. Sale por la cola de tu wallet; cómo terminó se dice
+/// con un aviso (`hi sent`, o por qué no salió).
+pub fn saludar(id: u64) -> R<()> {
+    let envio = con_aviso(|m| m.preparar_saludo(id))?;
+    envio::encolar(envio);
+    tocar();
+    Ok(())
+}
+
 /// Lo que pasó al pegar una invitación.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unido {
@@ -381,9 +413,9 @@ pub fn borrar(id: u64) -> R<()> {
 
 /// Borrar la sala avisando antes en ella que te fuiste. Si el aviso no sale, la sala queda y el
 /// error dice por qué, en un texto para mostrar (la pantalla ofrece `borrar`, sin avisar). Un canal no
-/// lleva avisos de salida: se borra y listo.
+/// lleva avisos de salida, ni una charla de a dos que todavía no puede escribir: se borra y listo.
 pub async fn salir(id: u64) -> R<()> {
-    if con(|m| m.ver(id).is_some_and(SalaLocal::es_canal)) {
+    if con(|m| m.ver(id).is_some_and(|s| s.es_canal() || s.esperando().is_some())) {
         return borrar(id);
     }
     let envio = con_aviso(|m| m.preparar_envio(id, Carga::Salida, None))?;
@@ -725,7 +757,7 @@ mod pruebas {
 
     #[test]
     fn version_de_la_app() {
-        assert_eq!(VERSION_APP, "6.1.1");
+        assert_eq!(VERSION_APP, "6.2.0");
     }
 
     #[test]
@@ -1368,6 +1400,112 @@ mod pruebas {
         assert!(esperar(poner_nodo(ANVIL, "https://nodo/31337/otro")).is_err());
         assert_eq!(con(|m| m.lector(ANVIL).map(|l| l.0)), Some("https://nodo/31337".into()));
         deposito::TOPE.set(usize::MAX);
+        banco::cerrar();
+    }
+
+    /// Una charla de a dos de punta a punta: acá la wallet 7 (con la app y su motor), del otro lado la 9
+    /// (otro modelo). Ninguna tiene la clave de la otra; la 9 saluda, la 7 la ve y escribe, y con eso la
+    /// 9 tiene la de la 7. Una tercera wallet que manda a la misma dirección no cuenta.
+    #[test]
+    fn charla_de_a_dos() {
+        use crate::modelo::{Despacho, ESPERANDO_CLAVE, Filtro};
+        use phunes_nucleo::sala5::lugar_directo;
+        let registro = banco::limpiar();
+        let (yo, ella, intrusa) = (banco::billetera(7), banco::billetera(9), banco::billetera(5));
+        let (dir_yo, dir_ella) = (yo.0.direccion, ella.0.direccion);
+        banco::cadena(ANVIL).cabeza = 100;
+        for w in [&yo, &ella, &intrusa] {
+            banco::cadena(ANVIL).saldos.insert(w.0.direccion, banco::MUCHO);
+        }
+        // Acá: con su dirección, sin su clave. Una wallet propia, o la misma dos veces, no.
+        con(|m| m.almacen.wallets.push(crate::modelo::WalletLocal::from(banco::billetera(3))));
+        assert!(con(|m| m.crear_directo("yo", ANVIL, banco::billetera(7), &banco::billetera(3).0.direccion)).is_err());
+        let id = con(|m| m.crear_directo("bea", ANVIL, yo, &dir_ella)).unwrap();
+        assert!(con(|m| m.crear_directo("bea2", ANVIL, banco::billetera(7), &dir_ella)).unwrap_err().contains("already"));
+        let lugar = lugar_directo(ANVIL, &dir_yo, &dir_ella).unwrap();
+        con(|m| {
+            let s = m.ver(id).unwrap();
+            assert!(s.es_directo() && !s.es_canal() && !s.puedo_escribir());
+            assert_eq!((s.esperando(), s.con_quien(), s.vivo().unwrap().lugar), (Some(dir_ella), Some(dir_ella), lugar));
+            assert_eq!(s.vivo().unwrap().desde_bloque, 1);
+            assert!(s.recorrido.invitacion().is_none());
+        });
+        // Sin su clave no se escribe nada (ni zumbidos ni acuses); saludar sí.
+        assert_eq!(enviar_texto(id, "hola").err().as_deref(), Some(ESPERANDO_CLAVE));
+        assert_eq!(enviar_zumbido(id).err().as_deref(), Some(ESPERANDO_CLAVE));
+        // Del otro lado, lo mismo con la dirección de acá. La dirección es la misma.
+        let mut bea = banco::Otro { m: Modelo::default(), id: 0 };
+        bea.id = bea.m.crear_directo("ana", ANVIL, ella, &dir_yo).unwrap();
+        assert_eq!(bea.m.ver(bea.id).unwrap().vivo().unwrap().lugar, lugar);
+        // Lee la dirección desde el bloque 1: el filtro de la espera deja pasar las tx de la otra wallet
+        // (cualesquiera), no las de otras.
+        let control = con(|m| m.pedido_control(id, 100)).unwrap();
+        assert_eq!(control.escaneado, 0);
+        assert!(matches!(con(|m| m.filtro(id, &control)), Filtro::Detector(_)), "el control, con su detector");
+        let p = modelo::Pedido { dir: lugar.direccion, ..control };
+        let filtro = con(|m| m.filtro(id, &p));
+        assert!(matches!(filtro, Filtro::De(w) if w == dir_ella));
+        assert!(filtro.deja(&dir_ella, &[]) && !filtro.deja(&dir_yo, &[1; 200]));
+        // Una pasada acá: la dirección está vacía, una consulta y nada.
+        let antes = banco::cadena(ANVIL).pedidos.len();
+        esperar(vigia::pasada(ANVIL));
+        assert!(con(|m| m.ver(id).unwrap().esperando().is_some()));
+        let pedidos: Vec<String> = banco::cadena(ANVIL).pedidos[antes..].iter().map(|p| p.0.clone()).collect();
+        assert!(!pedidos.iter().any(|m| m == "eth_getBlockByNumber"), "{pedidos:?}");
+
+        // Una tercera wallet manda a la dirección (bytes cualesquiera): no trae ninguna clave de nadie.
+        let basura = Despacho { chain_id: ANVIL, para: lugar.direccion, datos: vec![0x42; 112], de: intrusa.0.direccion, clave: intrusa.0.clave.clone() };
+        banco::llega(ANVIL, &basura);
+        esperar(vigia::pasada(ANVIL));
+        assert!(con(|m| m.ver(id).unwrap().esperando().is_some()));
+
+        // Bea saluda: una tx a la dirección.
+        bea.lee();
+        let envio = bea.m.preparar_saludo(bea.id).unwrap();
+        assert!(bea.m.preparar_saludo(bea.id).is_err(), "uno a la vez");
+        let d = bea.m.sellar_envio(&envio, None, ahora()).unwrap();
+        assert_eq!((d.para, d.datos.len()), (lugar.direccion, phunes_nucleo::sala5::MIN_DATOS));
+        let saludo = banco::llega(ANVIL, &d);
+        bea.m.enviado(&envio, &saludo, ahora());
+        assert_eq!(bea.m.ver(bea.id).unwrap().directo.as_ref().unwrap().saludo.as_deref(), Some(saludo.as_str()));
+        // Acá se ve su tx: llega su clave, la charla se arma y se lee de nuevo desde ese bloque.
+        let bloque_saludo = banco::cadena(ANVIL).cabeza;
+        esperar(vigia::pasada(ANVIL));
+        con(|m| {
+            let s = m.ver(id).unwrap();
+            assert_eq!(s.esperando(), None);
+            assert!(s.puedo_escribir());
+            assert_eq!(s.vivo().unwrap().desde_bloque, bloque_saludo);
+            assert_eq!(s.vivo().unwrap().lugar, lugar);
+            let e = s.historial.last().unwrap();
+            assert_eq!((e.clase, e.wallet, e.bloque, e.tx.as_ref()), (Clase::Directo, Some(dir_ella), Some(bloque_saludo), None));
+        });
+        // Escribir, ahora sí (con la charla al día otra vez): sale a su dirección y la lectura lo confirma.
+        esperar(vigia::pasada(ANVIL));
+        let tx_hola = banco::confirmar_texto(id, "hola, bea");
+        // Del otro lado: con ese mensaje llega la clave de acá; leyendo de nuevo, el mensaje.
+        bea.lee();
+        assert_eq!(bea.m.ver(bea.id).unwrap().esperando(), None);
+        bea.lee();
+        let s = bea.m.ver(bea.id).unwrap();
+        let textos: Vec<(Clase, String)> = s.historial.iter().map(|e| (e.clase, e.texto.clone())).collect();
+        assert_eq!(textos, [(Clase::Directo, String::new()), (Clase::Texto, "hola, bea".into())]);
+        assert_eq!(s.historial[1].tx.as_deref(), Some(tx_hola.as_str()));
+        // Bea contesta; acá llega. Y en una charla de a dos hay acuses y zumbidos, como en una sala.
+        let tx_chau = bea.dice("chau");
+        bea.lee_hasta(&tx_hola);
+        esperar(vigia::pasada(ANVIL));
+        con(|m| {
+            let s = m.ver(id).unwrap();
+            let e = s.historial.iter().find(|e| e.tx.as_deref() == Some(tx_chau.as_str())).unwrap();
+            assert_eq!((e.texto.as_str(), e.wallet, e.estado), ("chau", Some(dir_ella), Estado::Recibido));
+            assert_eq!(s.leida_por().iter().flatten().collect::<Vec<_>>(), [&dir_ella]);
+        });
+        assert!(registro.nuevos.borrow().iter().any(|(sala, n)| *sala == id && n.iter().any(|x| x.texto.as_deref() == Some("chau"))));
+        enviar_zumbido(id).unwrap();
+        // La intrusa no puede sellar para la charla: no es autora, y su ECDH con cualquiera da otra cosa.
+        let suya = phunes_nucleo::sala5::Recorrido::directo(ANVIL, 1, &intrusa.0, &dir_ella, Some(&phunes_nucleo::sala5::llave_publica(&[9; 32]).unwrap())).unwrap();
+        assert_ne!(suya.id_sala, con(|m| m.ver(id).unwrap().recorrido.id_sala));
         banco::cerrar();
     }
 }

@@ -689,6 +689,26 @@ impl Otro {
         Otro { m, id }
     }
 
+    /// Una charla de a dos suya (wallet 9) con `con`, en esa cadena: empieza esperando la clave de `con`.
+    pub fn directo(id_cadena: u64, con: &[u8; 20]) -> Otro {
+        let mut m = Modelo::default();
+        if id_cadena != ANVIL {
+            m.almacen.nodos.insert(id_cadena, format!("https://nodo/{id_cadena}"));
+        }
+        let id = m.crear_directo("de a dos", id_cadena, billetera(9), con).unwrap();
+        Otro { m, id }
+    }
+
+    /// En su charla de a dos, saluda: una tx a la dirección de la charla, minada. Devuelve el hash.
+    pub fn saluda(&mut self) -> String {
+        self.lee();
+        let envio = self.m.preparar_saludo(self.id).unwrap();
+        let d = self.m.sellar_envio(&envio, None, ahora()).unwrap();
+        let tx = llega(d.chain_id, &d);
+        self.m.enviado(&envio, &tx, ahora());
+        tx
+    }
+
     pub fn invitacion(&self) -> String {
         self.m.ver(self.id).unwrap().recorrido.invitacion().unwrap().to_string()
     }
@@ -706,8 +726,8 @@ impl Otro {
         let c = self.m.ver(self.id).unwrap().tramo().unwrap().lugar.chain_id;
         let (cabeza, t, l) = (cadena(c).cabeza, ahora(), self.m.lector(c).unwrap());
         let revisar = |m: &Modelo, p: &Pedido| {
-            let detector = m.detector(self.id, p);
-            let detecta = |de: &[u8; 20], datos: &[u8]| detector.as_ref().is_some_and(|d| d.detecta(de, datos));
+            let filtro = m.filtro(self.id, p);
+            let detecta = |de: &[u8; 20], datos: &[u8]| filtro.deja(de, datos);
             esperar(cadena::revisar(&l, None, &p.lectura(), cabeza, f64::MAX, &detecta))
         };
         self.m.red_arriba(c, cabeza, t);

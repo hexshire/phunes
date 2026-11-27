@@ -237,10 +237,11 @@ async fn despachar(envio: &Envio) -> R<String> {
         Err(error) => {
             con_aviso(|m| m.fallar(envio, &error));
             motor::tocar();
-            // Un zumbido o un acuse no tienen entrada donde mostrar el error: va como aviso.
+            // Un zumbido, un acuse o un saludo no tienen entrada donde mostrar el error: va como aviso.
             match envio.carga {
                 Carga::Zumbido => motor::avisar(&zumbido_no_salio(&error), true),
                 Carga::Acuse(_) => motor::avisar(&acuse_no_salio(&error), true),
+                Carga::Saludo => motor::avisar(&saludo_no_salio(&error), true),
                 _ => {}
             }
             return Err(error);
@@ -274,6 +275,8 @@ async fn despachar(envio: &Envio) -> R<String> {
                 Carga::Zumbido => motor::lanzar(recibo_de_zumbido(l, tx.clone())),
                 // El acuse, solo si no entra (si entra, la lectura lo deja anotado).
                 Carga::Acuse(referencia) => motor::lanzar(recibo_de_acuse(envio.id, referencia.clone(), l, tx.clone())),
+                // El saludo, como el zumbido: con un aviso.
+                Carga::Saludo => motor::lanzar(recibo_de_saludo(envio.id, l, tx.clone())),
                 _ => motor::lanzar(recibo(envio.id, envio.local, l, tx.clone())),
             }
             Ok(tx)
@@ -286,6 +289,7 @@ async fn despachar(envio: &Envio) -> R<String> {
                 Carga::Salida => {}
                 Carga::Zumbido => motor::avisar(&zumbido_no_salio(&no_salio.error), true),
                 Carga::Acuse(_) => motor::avisar(&acuse_no_salio(&no_salio.error), true),
+                Carga::Saludo => motor::avisar(&saludo_no_salio(&no_salio.error), true),
                 _ if anotado => motor::avisar(&format!("not sent: {}", no_salio.error), true),
                 _ => {}
             }
@@ -328,6 +332,23 @@ async fn recibo_de_zumbido(l: Lector, tx: String) {
         Some((_, false)) => motor::avisar(&zumbido_no_salio(crate::modelo::REVIRTIO), true),
         None => motor::avisar(&zumbido_no_salio(crate::modelo::SIN_CONFIRMAR), true),
     }
+}
+
+/// El aviso de un saludo que no salió, con el motivo en un texto para mostrar.
+fn saludo_no_salio(error: &str) -> String {
+    format!("hi not sent: {}", motor::texto_de_error(error))
+}
+
+/// Espera el recibo de la tx de un saludo. Si entró, se dice; si no, se puede saludar de nuevo.
+async fn recibo_de_saludo(id: u64, l: Lector, tx: String) {
+    let error = match cadena::esperar_recibo(&l, &tx).await {
+        Some((_, true)) => return motor::avisar("hi sent", false),
+        Some((_, false)) => crate::modelo::REVIRTIO,
+        None => crate::modelo::SIN_CONFIRMAR,
+    };
+    con_aviso(|m| m.soltar_saludo(id, Some(&tx)));
+    motor::tocar();
+    motor::avisar(&saludo_no_salio(error), true);
 }
 
 /// El aviso de un acuse de lectura que no salió, con el motivo en un texto para mostrar.

@@ -240,12 +240,13 @@ async fn fase_contenido(c: u64, l: &Lector, indice: Option<&str>, cabeza: u64, s
     }
 }
 
-/// La revisión de un pedido, con el detector de su tramo (`cadena::revisar`: lo que no es de la sala ni
-/// se mira, y de lo demás el remitente sale de la firma). Si el nodo dio una tx con otro remitente que
+/// La revisión de un pedido, con el filtro de su tramo (`Modelo::filtro`: el detector, o en una charla
+/// de a dos que espera, la otra wallet; para `cadena::revisar`, lo que no pasa ni se mira, y de lo demás
+/// el remitente sale de la firma). Si el nodo dio una tx con otro remitente que
 /// el de su firma, se avisa una vez; la carta no llega a la sala.
 async fn revisar(l: &Lector, indice: Option<&str>, id: u64, p: &Pedido, cabeza: u64, limite: f64) -> cadena::R<cadena::Revision> {
-    let detector = con(|m| m.detector(id, p));
-    let detecta = |de: &[u8; 20], datos: &[u8]| detector.as_ref().is_some_and(|d| d.detecta(de, datos));
+    let filtro = con(|m| m.filtro(id, p));
+    let detecta = |de: &[u8; 20], datos: &[u8]| filtro.deja(de, datos);
     let r = cadena::revisar(l, indice, &p.lectura(), cabeza, limite, &detecta).await;
     if let Ok(r) = &r
         && FALSAS.with(|f| r.falsas.iter().fold(false, |nueva, tx| f.borrow_mut().insert(tx.clone()) || nueva))

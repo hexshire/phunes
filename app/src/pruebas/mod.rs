@@ -3,6 +3,7 @@
 //! mentira que minan solas, lo guardado en memoria). Con `PHUNES_FOTOS=<carpeta>` deja ahí las fotos.
 
 mod canal;
+mod directo;
 mod pantalla;
 mod readme;
 mod sonido;
@@ -119,6 +120,29 @@ impl Prueba {
                     todos.push(phunes_cliente::banco::billetera(9).0.direccion);
                     otro.autores(&todos);
                 }
+            });
+        });
+    }
+
+    /// Otra persona (wallet 9) abre una charla de a dos con `con` y lee la cadena una vez (si `con` ya
+    /// saludó, con eso tiene su clave).
+    pub fn otro_crea_directo(&mut self, con: [u8; 20]) {
+        self.en_el_motor(move || {
+            let mut otro = Otro::directo(ANVIL, &con);
+            otro.lee();
+            OTRO.with(|o| *o.borrow_mut() = Some(otro));
+        });
+    }
+
+    /// Lo que la otra persona tiene de su sala, después de leer la cadena: `f` lo mira en el hilo del motor.
+    pub fn otro_lee(&mut self, f: impl FnOnce(&phunes_cliente::modelo::SalaLocal) + Send + 'static) {
+        self.en_el_motor(move || {
+            OTRO.with(|o| {
+                let mut o = o.borrow_mut();
+                let otro = o.as_mut().expect("sin otra persona");
+                otro.lee();
+                otro.lee();
+                f(otro.m.ver(otro.id).unwrap());
             });
         });
     }

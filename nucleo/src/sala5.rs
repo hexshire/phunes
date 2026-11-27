@@ -23,6 +23,14 @@
 //!   los autores abre un tramo nuevo en el mismo lugar (clase 3, marco de control AUTORES = 11) con el
 //!   secreto derivado en un solo sentido, como la mudanza: los lectores lo siguen sin que nadie les mande
 //!   nada. La mudanza conserva los autores. Un canal no cambia la clave (sus lectores nunca mandaron su llave).
+//! - De a dos (desde 6.2, `Recorrido::directo`): una sala que nadie creó y que no tiene invitación, entre
+//!   dos wallets. Su control, su id y su dirección salen de la cadena y de las dos direcciones (cualquiera
+//!   que sepa las dos llega a la dirección); su secreto, del ECDH (secp256k1) de la clave privada de una
+//!   con la clave pública de la otra: solo quien tiene una de las dos claves privadas lo arma. Es un
+//!   canal con esas dos autoras (C2b), y su control es un hash, no la clave de nadie: ningún marco de
+//!   control vale nunca, así que no se muda ni cambia de clave ni de autores. La clave pública de la
+//!   otra wallet sale de la firma de cualquier tx suya a esa dirección: la primera puede ser un saludo
+//!   (`saludo`, bytes al azar que nadie abre) o, si ella ya tiene la tuya, un mensaje.
 //!
 //! ## Adjuntos en varias transacciones (desde 5.4)
 //!
@@ -1101,6 +1109,10 @@ impl Recorrido {
     /// se tiene, en orden, se vuelve a armar la sala en otro lado (`de_invitacion` y después
     /// `fusionar`).
     pub fn invitacion_de(&self, t: usize) -> Option<Zeroizing<String>> {
+        // Una charla de a dos no tiene invitación: su secreto es solo de sus dos wallets.
+        if self.es_directo() {
+            return None;
+        }
         let tramo = self.tramos.get(t)?;
         let mut b = Zeroizing::new(Vec::with_capacity(LARGO_INVITACION + 1 + 20 * tramo.autores.len()));
         b.push(VERSION);
@@ -1343,6 +1355,10 @@ impl Recorrido {
     /// Reglas K1 a K5: lo que trae un marco de control válido de ese tramo, y el apodo con que vino.
     /// No mira si el tramo ya está cerrado (K7) ni cambia nada.
     fn cambio_en(&self, tramo: &Tramo, de: &[u8; 20], datos: &[u8], pos: (u64, u64)) -> Option<(Cambio, String)> {
+        // Una charla de a dos no cambia nunca: nadie tiene la clave de su control (y ni se mira).
+        if self.es_directo() {
+            return None;
+        }
         // K1.
         if pos.0 < tramo.desde_bloque {
             return None;
@@ -1714,6 +1730,131 @@ impl Recorrido {
         }
         self.avanzar(nuevo.clone());
         Fusion::Avanza
+    }
+}
+
+// ---------- de a dos (desde 6.2) ----------
+
+/// Bytes de una clave pública de secp256k1 comprimida (SEC1: 02 o 03 y la x).
+pub const LARGO_LLAVE_PUBLICA: usize = 33;
+/// Bytes de un saludo: los del marco más chico, así no se distingue de uno.
+const LARGO_SALUDO: usize = MIN_DATOS;
+
+/// Las dos direcciones en orden (la menor primero). Error si son la misma o alguna es la cero.
+fn par_directo(a: &[u8; 20], b: &[u8; 20]) -> Result<([u8; 20], [u8; 20])> {
+    ensure!(*a != [0u8; 20] && *b != [0u8; 20], "invalid address");
+    ensure!(a != b, "that is your own wallet");
+    Ok(if a < b { (*a, *b) } else { (*b, *a) })
+}
+
+/// El "control" de una charla de a dos: un hash de la cadena y de las dos direcciones (en orden). No es
+/// la clave pública de nadie: nadie firma con ella, así que ningún certificado ni marco de control vale.
+fn control_directo(chain_id: u64, menor: &[u8; 20], mayor: &[u8; 20]) -> [u8; 32] {
+    Sha256::new()
+        .chain_update(DOM)
+        .chain_update(b"/directo")
+        .chain_update(chain_id.to_be_bytes())
+        .chain_update(menor)
+        .chain_update(mayor)
+        .finalize()
+        .into()
+}
+
+/// Dónde está la charla de a dos entre esas dos wallets en esa cadena (en cualquier orden): un hash,
+/// nadie tiene su clave. Cualquiera que sepa las dos direcciones llega acá, como con cualquier sala a la
+/// que las dos escriben; lo que se dice no.
+pub fn lugar_directo(chain_id: u64, a: &[u8; 20], b: &[u8; 20]) -> Result<Lugar> {
+    ensure!(chain_id != 0, "invalid chain");
+    let (menor, mayor) = par_directo(a, b)?;
+    let id_sala = id_de(&control_directo(chain_id, &menor, &mayor));
+    Ok(Lugar { chain_id, direccion: dir_sala(&id_sala, chain_id, 0) })
+}
+
+/// La dirección de una clave pública comprimida (02 o 03 y la x). `None` si no es eso o no es un punto de
+/// la curva.
+pub fn direccion_de_llave(llave: &[u8; LARGO_LLAVE_PUBLICA]) -> Option<[u8; 20]> {
+    if !matches!(llave[0], 2 | 3) {
+        return None;
+    }
+    let p = k256::ecdsa::VerifyingKey::from_sec1_bytes(llave).ok()?;
+    Some(crate::direccion_de(&p))
+}
+
+/// La clave pública (comprimida) de una clave privada de wallet.
+pub fn llave_publica(clave_wallet: &[u8; 32]) -> Result<[u8; LARGO_LLAVE_PUBLICA]> {
+    let firmante = k256::ecdsa::SigningKey::from_slice(clave_wallet).map_err(|_| anyhow!("invalid wallet key"))?;
+    firmante.verifying_key().to_encoded_point(true).as_bytes().try_into().map_err(|_| anyhow!("invalid wallet key"))
+}
+
+/// La x de (mi clave privada) × (su clave pública): la misma de los dos lados.
+fn ecdh(clave_wallet: &[u8; 32], llave_otro: &[u8; LARGO_LLAVE_PUBLICA]) -> Result<Zeroizing<[u8; 32]>> {
+    use k256::elliptic_curve::sec1::ToEncodedPoint;
+    let mia = k256::SecretKey::from_slice(clave_wallet).map_err(|_| anyhow!("invalid wallet key"))?;
+    let suya = k256::PublicKey::from_sec1_bytes(llave_otro).map_err(|_| anyhow!("invalid key"))?;
+    let punto = (suya.to_projective() * *mia.to_nonzero_scalar()).to_affine();
+    let codificado = punto.to_encoded_point(false);
+    let x = codificado.x().ok_or_else(|| anyhow!("invalid key"))?;
+    let mut compartido = Zeroizing::new([0u8; 32]);
+    compartido.copy_from_slice(x);
+    Ok(compartido)
+}
+
+/// Un saludo: lo que se manda a la dirección de una charla de a dos para que la otra wallet tenga tu
+/// clave pública (sale de la firma de la tx). Bytes al azar del largo del marco más chico: nadie lo abre.
+pub fn saludo() -> Result<Vec<u8>> {
+    Ok(al_azar::<LARGO_SALUDO>()?.to_vec())
+}
+
+impl Recorrido {
+    /// La charla de a dos entre `yo` y `otro` en esa cadena, que se lee desde `desde_bloque`. Con la
+    /// clave pública de `otro` (`llave_otro`, comprimida, que tiene que ser de esa dirección) lleva su
+    /// secreto. Sin ella queda en espera: el mismo lugar y las mismas autoras, con un secreto al azar que
+    /// no abre ni sella nada que valga (se lee la dirección solo para encontrar la primera tx de `otro`).
+    pub fn directo(
+        chain_id: u64,
+        desde_bloque: u64,
+        yo: &Wallet,
+        otro: &[u8; 20],
+        llave_otro: Option<&[u8; LARGO_LLAVE_PUBLICA]>,
+    ) -> Result<Self> {
+        ensure!(chain_id != 0, "invalid chain");
+        let (menor, mayor) = par_directo(&yo.direccion, otro)?;
+        let control_pub = control_directo(chain_id, &menor, &mayor);
+        let id_sala = id_de(&control_pub);
+        let secreto = match llave_otro {
+            Some(llave) => {
+                ensure!(direccion_de_llave(llave) == Some(*otro), "that key is not of that address");
+                let compartido = ecdh(&yo.clave, llave)?;
+                expandir(&[DOM, b"/directo"].concat(), &compartido[..], &[b"/secreto", &chain_id.to_be_bytes(), &menor, &mayor])
+            }
+            None => al_azar()?,
+        };
+        let lugar = Lugar { chain_id, direccion: dir_sala(&id_sala, chain_id, 0) };
+        Ok(Recorrido {
+            id_sala,
+            control_pub,
+            semilla_control: None,
+            // Sin certificado: nadie lo firma ni lo necesita (no hay invitación).
+            tramos: vec![Tramo {
+                n: 0,
+                clase: 0,
+                lugar,
+                desde_bloque: desde_bloque.max(1),
+                secreto,
+                cert: [0u8; 64],
+                fin: None,
+                autores: vec![menor, mayor],
+            }],
+            bloqueo: None,
+        })
+    }
+
+    /// ¿Es una charla de a dos? (su control es el hash de su cadena y de sus dos autoras)
+    pub fn es_directo(&self) -> bool {
+        match self.tramos.first().map(|t| (t.lugar.chain_id, t.autores.as_slice())) {
+            Some((chain_id, [menor, mayor])) => iguales(&control_directo(chain_id, menor, mayor), &self.control_pub),
+            _ => false,
+        }
     }
 }
 
@@ -4426,6 +4567,143 @@ mod pruebas {
         let mut atras = Recorrido::de_invitacion(&admin.invitacion_de(0).unwrap()).unwrap();
         assert_eq!(atras.fusionar(&trucho), Fusion::Rechazada);
         assert_eq!(atras.tramos.len(), 1);
+    }
+
+    // ---------- de a dos (desde 6.2) ----------
+
+    /// La charla de a dos de `yo` con `otro`, con la clave pública de `otro`.
+    fn directo_de(yo: &Wallet, otro: &Wallet, desde: u64) -> Recorrido {
+        let llave = llave_publica(&otro.clave).unwrap();
+        Recorrido::directo(CADENA, desde, yo, &otro.direccion, Some(&llave)).unwrap()
+    }
+
+    #[test]
+    fn directo_los_dos_arman_la_misma() {
+        let (ana, beto) = (wallet(7), wallet(8));
+        let de_ana = directo_de(&ana, &beto, 100);
+        // Beto la arma por su lado (desde otro bloque): mismo id, mismo lugar, mismo secreto, mismas autoras.
+        let de_beto = directo_de(&beto, &ana, 250);
+        assert_eq!((de_ana.id_sala, de_ana.control_pub), (de_beto.id_sala, de_beto.control_pub));
+        assert_eq!(de_ana.tramos[0].lugar, de_beto.tramos[0].lugar);
+        assert_eq!(de_ana.tramos[0].secreto, de_beto.tramos[0].secreto);
+        let mut autoras = [ana.direccion, beto.direccion];
+        autoras.sort();
+        assert_eq!(de_ana.autores(), autoras);
+        assert!(de_ana.es_directo() && de_beto.es_directo() && de_ana.es_canal());
+        assert_eq!((de_ana.tramos[0].desde_bloque, de_beto.tramos[0].desde_bloque), (100, 250));
+        // El lugar se sabe sin la clave: con las dos direcciones, en cualquier orden.
+        assert_eq!(lugar_directo(CADENA, &ana.direccion, &beto.direccion).unwrap(), de_ana.tramos[0].lugar);
+        assert_eq!(lugar_directo(CADENA, &beto.direccion, &ana.direccion).unwrap(), de_ana.tramos[0].lugar);
+        assert_eq!(de_ana.tramos[0].lugar.direccion, dir_sala(&de_ana.id_sala, CADENA, 0));
+        // Otra cadena, otro par: otro lugar y otro secreto.
+        let otra_cadena = Recorrido::directo(10, 1, &ana, &beto.direccion, Some(&llave_publica(&beto.clave).unwrap())).unwrap();
+        assert_ne!(otra_cadena.tramos[0].lugar, de_ana.tramos[0].lugar);
+        assert_ne!(otra_cadena.tramos[0].secreto, de_ana.tramos[0].secreto);
+        let carla = wallet(9);
+        let ana_carla = directo_de(&ana, &carla, 100);
+        assert_ne!(ana_carla.id_sala, de_ana.id_sala);
+        assert_ne!(ana_carla.tramos[0].secreto, de_ana.tramos[0].secreto);
+        // Lo que dice una se lee del otro lado, y al revés.
+        let s = de_ana.sellar(&ana, "", &texto("hola"), false, None).unwrap();
+        assert_eq!(s.para, de_beto.tramos[0].lugar);
+        assert_eq!(de_beto.leer(0, &ana.direccion, &s.datos, (300, 0)), mensaje("", texto("hola")));
+        let r = de_beto.sellar(&beto, "", &texto("chau"), false, None).unwrap();
+        assert_eq!(de_ana.leer(0, &beto.direccion, &r.datos, (301, 0)), mensaje("", texto("chau")));
+        // Como estado guardado, vuelve igual.
+        let json = serde_json::to_string(&de_ana).unwrap();
+        let vuelta: Recorrido = serde_json::from_str(&json).unwrap();
+        assert!(mismo_estado(&vuelta, &de_ana) && vuelta.es_directo());
+    }
+
+    #[test]
+    fn directo_solo_las_dos() {
+        let (ana, beto, carla) = (wallet(7), wallet(8), wallet(9));
+        let de_ana = directo_de(&ana, &beto, 100);
+        // Carla sabe las dos direcciones y las dos claves públicas, pero su ECDH da otra cosa: con lo que
+        // arme con cualquiera de las dos no llega al secreto.
+        for (yo, otra) in [(&carla, &ana), (&carla, &beto)] {
+            let suya = directo_de(yo, otra, 100);
+            assert_ne!(suya.tramos[0].secreto, de_ana.tramos[0].secreto);
+        }
+        // Una tercera wallet no sella, y un marco suyo con el secreto verdadero tampoco cuenta (C2b).
+        assert_eq!(de_ana.sellar(&carla, "", &texto("eh"), false, None).map(|_| ()).unwrap_err().to_string(), ERROR_SOLO_AUTORES);
+        let claro = armar_claro(TEXTO, None, None, "", &[b"falso"]).unwrap();
+        let suyo = marco(&de_ana, 0, &de_ana.tramos[0].lugar, &carla, &claro);
+        assert_eq!(de_ana.leer(0, &carla.direccion, &suyo, (101, 0)), Hecho::Nada);
+        // Sin invitación: no se arma ninguna.
+        assert!(de_ana.invitacion().is_none() && de_ana.invitacion_de(0).is_none());
+        // Nadie es admin, y ningún marco de control vale: ni firmado con cualquier semilla ni de las autoras.
+        assert!(!de_ana.soy_admin());
+        assert!(de_ana.preparar_mudanza(Lugar { chain_id: 10, direccion: [5; 20] }, 1).is_err());
+        assert!(de_ana.preparar_autores(&[ana.direccion, carla.direccion], 1).is_err());
+        let mut autoras = vec![ana.direccion, beto.direccion, carla.direccion];
+        autoras.sort();
+        for semilla in [[0u8; 32], [1; 32], de_ana.control_pub] {
+            let cuerpo = cuerpo_autores_con(&de_ana, &semilla, 1, 120, &autoras);
+            let mut copia = de_ana.clone();
+            for de in [&ana, &beto] {
+                let datos = control(&de_ana, de, AUTORES, &cuerpo);
+                assert_eq!(copia.mirar_control(0, &de.direccion, &datos, (130, 0)), Control::Nada);
+                assert_eq!(copia.leer_control(0, de, &de.direccion, &datos, (130, 0)), Control::Nada);
+            }
+            assert!(mismo_estado(&copia, &de_ana));
+        }
+        // Una sala o un canal comunes no son de a dos.
+        assert!(!Recorrido::nueva(CADENA, 1).unwrap().es_directo());
+        assert!(!canal_de(&[&ana, &beto]).es_directo());
+    }
+
+    #[test]
+    fn directo_en_espera_y_errores() {
+        let (ana, beto) = (wallet(7), wallet(8));
+        let de_beto = directo_de(&beto, &ana, 100);
+        // Sin la clave de Beto, Ana espera: mismo lugar y mismas autoras, otro secreto (que no abre nada).
+        let espera = Recorrido::directo(CADENA, 100, &ana, &beto.direccion, None).unwrap();
+        assert!(espera.es_directo());
+        assert_eq!((espera.id_sala, espera.tramos[0].lugar, espera.autores()), (de_beto.id_sala, de_beto.tramos[0].lugar, de_beto.autores()));
+        assert_ne!(espera.tramos[0].secreto, de_beto.tramos[0].secreto);
+        let s = de_beto.sellar(&beto, "", &texto("hola"), false, None).unwrap();
+        assert_eq!(espera.leer(0, &beto.direccion, &s.datos, (101, 0)), Hecho::Nada);
+        // La clave pública sale de la wallet y da su dirección; una que no es de esa dirección no sirve.
+        let llave = llave_publica(&beto.clave).unwrap();
+        assert_eq!(direccion_de_llave(&llave), Some(beto.direccion));
+        let ajena = llave_publica(&wallet(9).clave).unwrap();
+        assert!(Recorrido::directo(CADENA, 100, &ana, &beto.direccion, Some(&ajena)).is_err());
+        for primero in [0x00, 0x04, 0x05] {
+            let mut rota = llave;
+            rota[0] = primero;
+            assert_eq!(direccion_de_llave(&rota), None);
+            assert!(Recorrido::directo(CADENA, 100, &ana, &beto.direccion, Some(&rota)).is_err());
+        }
+        // Una x que no es de la curva (x = 5 no tiene y en secp256k1).
+        let mut fuera = [0u8; LARGO_LLAVE_PUBLICA];
+        (fuera[0], fuera[32]) = (2, 5);
+        assert_eq!(direccion_de_llave(&fuera), None);
+        // Consigo misma, con la dirección cero o sin cadena: no.
+        assert!(Recorrido::directo(CADENA, 100, &ana, &ana.direccion, None).is_err());
+        assert!(Recorrido::directo(CADENA, 100, &ana, &[0; 20], None).is_err());
+        assert!(Recorrido::directo(0, 100, &ana, &beto.direccion, None).is_err());
+        assert!(lugar_directo(CADENA, &ana.direccion, &ana.direccion).is_err());
+        // El bloque cero se lee como 1, como en las otras salas.
+        assert_eq!(Recorrido::directo(CADENA, 0, &ana, &beto.direccion, None).unwrap().tramos[0].desde_bloque, 1);
+        // El saludo: del largo del marco más chico, al azar.
+        let (a, b) = (saludo().unwrap(), saludo().unwrap());
+        assert_eq!((a.len(), b.len()), (MIN_DATOS, MIN_DATOS));
+        assert_ne!(a, b);
+        assert_eq!(de_beto.leer(0, &ana.direccion, &a, (101, 0)), Hecho::Nada);
+    }
+
+    #[test]
+    fn directo_ecdh_conocido() {
+        // Cuentas 0 y 1 de anvil: el ECDH de los dos lados da lo mismo, y es el de la curva (calculado
+        // aparte: x de k0 · K1).
+        let k0: [u8; 32] = fijo("ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80");
+        let k1: [u8; 32] = fijo("59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d");
+        let (p0, p1) = (llave_publica(&k0).unwrap(), llave_publica(&k1).unwrap());
+        let x: [u8; 32] = fijo("eeaec6bd520b571fcf896dfd9e35148c23c5f11d0d107f3bc3281cbbe0236574");
+        assert_eq!(*ecdh(&k0, &p1).unwrap(), x);
+        assert_eq!(*ecdh(&k1, &p0).unwrap(), x);
+        assert_eq!(hex::encode(direccion_de_llave(&p1).unwrap()), "70997970c51812dc3a010c7d01b50e0d17dc79c8");
     }
 
 }

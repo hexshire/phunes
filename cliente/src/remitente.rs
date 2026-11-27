@@ -31,10 +31,19 @@ pub enum Prueba {
 impl Prueba {
     /// La wallet que firmó la tx. `None` si no hay una firma que valga.
     pub fn firmante(&self) -> Option<[u8; 20]> {
+        Some(phunes_nucleo::direccion_de(&self.clave()?))
+    }
+
+    /// La clave pública de quien firmó la tx, comprimida (SEC1, 33 bytes): la de una charla de a dos.
+    /// `None` si no hay una firma que valga.
+    pub fn llave(&self) -> Option<[u8; 33]> {
+        self.clave()?.to_encoded_point(true).as_bytes().try_into().ok()
+    }
+
+    fn clave(&self) -> Option<VerifyingKey> {
         let Prueba::Firmada { digesto, firma, impar } = self else { return None };
         let firma = Signature::from_slice(firma).ok()?;
-        let clave = VerifyingKey::recover_from_prehash(digesto, &firma, RecoveryId::new(*impar, false)).ok()?;
-        Some(phunes_nucleo::direccion_de(&clave))
+        VerifyingKey::recover_from_prehash(digesto, &firma, RecoveryId::new(*impar, false)).ok()
     }
 }
 
