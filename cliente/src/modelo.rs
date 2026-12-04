@@ -23,8 +23,9 @@ use chacha20poly1305::{
 use phunes_nucleo::{
     Wallet,
     juntador::{Junta, Juntador, Llave},
+    pq::{self, LARGO_SECRETO_PQ, LARGO_SEMILLA_PQ},
     sala5::{
-        Adjunto, Control, Cuerpo, Detector, ERROR_SOLO_AUTORES, Fin, Fusion, Hecho, Indice, LARGO_ID, LARGO_RESPUESTA, Lugar, MAX_AUDIO, MAX_IMAGEN,
+        Adjunto, Apreton, Control, Cuerpo, Detector, ERROR_SOLO_AUTORES, Fin, Fusion, Hecho, Indice, LARGO_ID, LARGO_RESPUESTA, Lugar, MAX_AUDIO, MAX_IMAGEN,
         LARGO_LLAVE_PUBLICA, MAX_LADO, MAX_PLANTEL, MAX_TEXTO5, Recorrido, Tramo, largo_de_trozo,
     },
 };
@@ -233,6 +234,33 @@ mod hex32 {
         let mut a = Zeroizing::new([0u8; 32]);
         hex::decode_to_slice(&*t, &mut a[..]).map_err(|_| D::Error::custom("expected 32 bytes in hex"))?;
         Ok(T::from(*a))
+    }
+}
+
+mod hex_bytes {
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+    pub fn serialize<S: Serializer>(a: &[u8], s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&hex::encode(a))
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
+        hex::decode(String::deserialize(d)?).map_err(D::Error::custom)
+    }
+}
+
+mod hex32_opcional {
+    use serde::{Deserialize, Deserializer, Serializer};
+    use zeroize::Zeroizing;
+    pub fn serialize<S: Serializer>(a: &Option<Zeroizing<[u8; 32]>>, s: S) -> Result<S::Ok, S::Error> {
+        match a {
+            Some(b) => s.serialize_some(&*Zeroizing::new(hex::encode(&b[..]))),
+            None => s.serialize_none(),
+        }
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Zeroizing<[u8; 32]>>, D::Error> {
+        let Some(texto) = Option::<Zeroizing<String>>::deserialize(d)? else { return Ok(None) };
+        let mut b = Zeroizing::new([0u8; 32]);
+        hex::decode_to_slice(texto.as_str(), &mut b[..]).map_err(serde::de::Error::custom)?;
+        Ok(Some(b))
     }
 }
 
@@ -446,30 +474,105 @@ impl Intento {
     }
 }
 
-/// Lo que se dice al intentar escribir en una charla de a dos antes de tener la clave de la otra wallet.
+/// Lo que se dice al intentar escribir en una charla de a dos antes de que esté armada (el saludo y su
+/// respuesta).
 pub const ESPERANDO_CLAVE: &str = "waiting for their key";
 
-/// Una charla de a dos (desde 6.2, `Recorrido::directo`): con qué wallet, y su clave pública cuando ya
-/// se la vio en la cadena.
+/// Lo que dice una charla de a dos de la versión 6.2 que quedó sin armar: ya no se saluda como antes.
+pub const DIRECTO_VIEJO: &str = "made with an older version: delete it and create it again";
+
+/// El primer saludo que quedó en la cadena de una charla de a dos que espera: de quién es y su clave
+/// pública de FrodoKEM. Quien no saludó primero, responde a este.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Inicio {
+    #[serde(with = "hex20")]
+    pub de: [u8; 20],
+    #[serde(with = "hex_bytes")]
+    pub llave_pq: Vec<u8>,
+    pub bloque: u64,
+    pub indice: u64,
+}
+
+/// Una charla de a dos (`Recorrido::directo`): con qué wallet, y lo que hace falta para su secreto.
+/// Desde 6.3 son dos cosas: la clave pública de la otra wallet (de la firma de una tx suya) y el secreto
+/// de FrodoKEM, que sale del primer saludo de la cadena y de la respuesta de la otra wallet a ese saludo.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Directo {
     /// La otra wallet (la que escribiste al crearla).
     #[serde(with = "hex20")]
     pub otro: [u8; 20],
     /// Su clave pública (secp256k1 comprimida, en hex), sacada de la firma de una tx suya a la dirección
-    /// de la charla. `None`: todavía no; mientras tanto se lee esa dirección buscando su primera tx, y
-    /// no se puede escribir.
+    /// de la charla.
     #[serde(default, with = "hex_opcional", skip_serializing_if = "Option::is_none")]
     pub llave: Option<Vec<u8>>,
     /// La tx de tu último saludo, si ya saludaste (para decir que salió; se puede saludar de nuevo).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saludo: Option<String>,
+    /// Tu semilla de FrodoKEM para esta charla (`pq`): al azar, de este dispositivo y de sus respaldos; no
+    /// sale de la wallet. `None`: una charla de la versión 6.2 (solo ECDH).
+    #[serde(default, with = "hex32_opcional", skip_serializing_if = "Option::is_none")]
+    pub semilla: Option<Zeroizing<[u8; LARGO_SEMILLA_PQ]>>,
+    /// El secreto de FrodoKEM, cuando ya están el saludo y su respuesta: con `llave`, la charla está armada.
+    #[serde(default, with = "hex_opcional", skip_serializing_if = "Option::is_none")]
+    pub pq: Option<Vec<u8>>,
+    /// Mientras espera: el primer saludo que se vio en la cadena.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inicio: Option<Inicio>,
+    /// La tx de tu respuesta al saludo de la otra wallet, si ya salió.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub respuesta: Option<String>,
+    /// El saludo o la respuesta de tu wallet que quedó en la cadena no es de la semilla de este
+    /// dispositivo: la charla se armó en otro, y acá no se puede abrir sin su respaldo.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub de_otro_dispositivo: bool,
+}
+
+/// En qué va el saludo de una charla de a dos que espera (lo que la pantalla ofrece).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PasoSaludo {
+    /// Nadie saludó todavía: se puede saludar.
+    Saludar,
+    /// Tu saludo o tu respuesta está saliendo.
+    Saliendo,
+    /// Saludaste (`en_cadena`: ya es el primer saludo de la cadena): falta que la otra wallet responda.
+    Saludaste { en_cadena: bool },
+    /// La otra wallet saludó primero: falta tu respuesta.
+    Responder,
+    /// Respondiste: falta leer tu respuesta de la cadena.
+    Respondiste,
+    /// La charla se armó en otro dispositivo con tu wallet: acá hace falta su respaldo.
+    OtroDispositivo,
+    /// Una charla de 6.2 que quedó sin armar.
+    Vieja,
 }
 
 impl Directo {
-    /// La clave pública del otro, si ya está (y tiene el largo de una).
+    /// Una charla nueva (con su semilla al azar), que espera.
+    fn nueva(otro: [u8; 20]) -> R<Self> {
+        let mut semilla = Zeroizing::new([0u8; LARGO_SEMILLA_PQ]);
+        getrandom::getrandom(&mut semilla[..]).map_err(|_| "no system randomness")?;
+        Ok(Directo { otro, llave: None, saludo: None, semilla: Some(semilla), pq: None, inicio: None, respuesta: None, de_otro_dispositivo: false })
+    }
+
+    /// La clave pública de la otra wallet, si ya está (y tiene el largo de una).
     pub fn llave(&self) -> Option<[u8; LARGO_LLAVE_PUBLICA]> {
         self.llave.as_deref()?.try_into().ok()
+    }
+
+    /// El secreto de FrodoKEM, si ya está.
+    fn secreto_pq(&self) -> Option<Zeroizing<[u8; LARGO_SECRETO_PQ]>> {
+        Some(Zeroizing::new(self.pq.as_deref()?.try_into().ok()?))
+    }
+
+    /// ¿Es de la versión 6.2 (solo ECDH, sin FrodoKEM)?
+    pub fn clasica(&self) -> bool {
+        self.semilla.is_none()
+    }
+
+    /// ¿Ya tiene todo lo de su secreto? (una de 6.2: la clave de la otra wallet; desde 6.3, además, el
+    /// secreto de FrodoKEM)
+    pub fn armada(&self) -> bool {
+        self.llave().is_some() && (self.clasica() || self.secreto_pq().is_some())
     }
 }
 
@@ -827,9 +930,9 @@ impl SalaLocal {
         self.directo.as_ref().filter(|_| self.es_directo()).map(|d| d.otro)
     }
 
-    /// La otra wallet de una charla de a dos que todavía espera su clave (no se puede escribir).
+    /// La otra wallet de una charla de a dos que todavía no está armada (no se puede escribir).
     pub fn esperando(&self) -> Option<[u8; 20]> {
-        self.directo.as_ref().filter(|d| d.llave().is_none()).map(|d| d.otro)
+        self.directo.as_ref().filter(|d| !d.armada()).map(|d| d.otro)
     }
 
     /// ¿Tu wallet puede escribir acá? En una sala, sí; en un canal, si es autora; en una charla de a dos,
@@ -1193,8 +1296,8 @@ impl Pedido {
 pub enum Filtro {
     /// Los marcos de ese tramo (para el remitente que dice la fuente).
     Detector(Detector),
-    /// Toda tx de esa wallet: una charla de a dos que espera su clave.
-    De([u8; 20]),
+    /// Toda tx de esas dos wallets: una charla de a dos que espera el saludo y su respuesta.
+    Par([[u8; 20]; 2]),
     /// Nada (la sala o el tramo ya no están).
     Nada,
 }
@@ -1203,7 +1306,7 @@ impl Filtro {
     pub fn deja(&self, de: &[u8; 20], datos: &[u8]) -> bool {
         match self {
             Filtro::Detector(d) => d.detecta(de, datos),
-            Filtro::De(otro) => de == otro,
+            Filtro::Par(par) => par.contains(de),
             Filtro::Nada => false,
         }
     }
@@ -1330,8 +1433,9 @@ pub struct Modelo {
     /// Sala → la referencia de tu acuse de lectura que está saliendo (en memoria: el que vale es el que
     /// se lee de la cadena, `SalaLocal::acuses`). Se suelta si no sale.
     acuses_saliendo: HashMap<u64, String>,
-    /// Las charlas de a dos con un saludo tuyo puesto en cola que todavía no tiene tx (en memoria).
-    saludos_saliendo: HashSet<u64>,
+    /// Las charlas de a dos con un saludo tuyo puesto en cola que todavía no tiene tx (en memoria), y si
+    /// lo que se selló es una respuesta al saludo de la otra wallet.
+    saludos_saliendo: HashMap<u64, bool>,
     /// Sala → los trozos de los adjuntos en varias transacciones que se están juntando (en memoria;
     /// las partes que llegan antes que su índice esperan ahí, con lo que hay que anotar de ellas).
     juntadores: HashMap<u64, Juntador<Pieza>>,
@@ -2146,8 +2250,8 @@ impl Modelo {
     }
 
     /// Charla de a dos nueva en esa cadena, entre la wallet elegida y `otro` (una dirección). Empieza
-    /// esperando la clave de `otro`: lee su dirección desde el bloque 1 (si nunca le llegó nada, es una
-    /// sola consulta) buscando la primera tx de `otro`, que puede ser de antes (si saludó primero). No
+    /// esperando: lee su dirección desde el bloque 1 (si nunca le llegó nada, es una sola consulta)
+    /// buscando el primer saludo y su respuesta, que pueden ser de antes (si `otro` saludó primero). No
     /// se puede con una wallet tuya, ni dos veces con el mismo par en la misma cadena. `nombre` vacío =
     /// como agendaste a `otro`, o su dirección corta ("… (2)" si ya hay una sala que se llama así).
     pub fn crear_directo(&mut self, nombre: &str, chain_id: u64, wallet: impl Into<WalletLocal>, otro: &[u8; 20]) -> R<u64> {
@@ -2167,41 +2271,116 @@ impl Modelo {
             }
             n => n.to_string(),
         };
-        self.agregar_de(&nombre, recorrido, wallet, Some(Directo { otro: *otro, llave: None, saludo: None }))
+        self.agregar_de(&nombre, recorrido, wallet, Some(Directo::nueva(*otro)?))
     }
 
     fn ver_por_id_sala(&self, id_sala: &[u8; 16]) -> Option<&SalaLocal> {
         self.sala_de(id_sala).and_then(|id| self.ver(id))
     }
 
-    /// La charla de a dos `id` ya tiene la clave pública de la otra wallet (`llave`, que tiene que ser
-    /// suya), vista en su tx del bloque `bloque`: se arma con su secreto y se lee de nuevo desde ese
-    /// bloque (nada cifrado para la charla puede ser de antes: la otra wallet necesitó la tuya, que
-    /// salió después). Deja la línea `Clase::Directo` (con la hora y el bloque de esa tx). No guarda.
-    /// Devuelve si la instaló.
-    fn instalar_llave(&mut self, id: u64, llave: &[u8; LARGO_LLAVE_PUBLICA], bloque: u64, hora: u64) -> bool {
+    /// La charla de a dos `id` ya tiene lo de su secreto: la clave pública de la otra wallet (`llave`, que
+    /// tiene que ser suya) y, desde 6.3, el secreto de FrodoKEM (`de_frodo`; sin él, una de 6.2). Se arma
+    /// con su secreto y se lee de nuevo desde `bloque` (el de la respuesta al saludo: nada cifrado para la
+    /// charla puede ser de antes). Deja la línea `Clase::Directo`. No guarda. Devuelve si la instaló.
+    fn instalar_llave(&mut self, id: u64, llave: &[u8; LARGO_LLAVE_PUBLICA], de_frodo: Option<&[u8; LARGO_SECRETO_PQ]>, bloque: u64, hora: u64) -> bool {
         let Some(s) = self.sala(id) else { return false };
         let Some(otro) = s.esperando() else { return false };
         let Some(chain_id) = s.tramo().map(|t| t.lugar.chain_id) else { return false };
-        let Ok(recorrido) = Recorrido::directo(chain_id, bloque, &s.yo(), &otro, Some(llave)) else { return false };
+        let recorrido = match de_frodo {
+            Some(de_frodo) => Recorrido::directo(chain_id, bloque, &s.yo(), &otro, Some((llave, de_frodo))),
+            None => Recorrido::directo_v1(chain_id, bloque, &s.yo(), &otro, llave),
+        };
+        let Ok(recorrido) = recorrido else { return false };
         if recorrido.id_sala != s.recorrido.id_sala {
             return false;
         }
         s.recorrido = recorrido;
         if let Some(d) = s.directo.as_mut() {
             d.llave = Some(llave.to_vec());
+            d.pq = de_frodo.map(|f| f.to_vec());
+            d.inicio = None;
+            d.de_otro_dispositivo = false;
         }
         s.historial.retain(|e| e.clase != Clase::Directo);
         let mut e = Entrada::nueva(De::Otro, Clase::Directo, Estado::Recibido);
         e.wallet = Some(otro);
         e.hora = hora;
-        // Sin tx: la de esa primera tx puede ser la de un mensaje, que entra aparte al leer de nuevo.
+        // Sin tx: la de la respuesta no es un mensaje, y los mensajes entran aparte al leer de nuevo.
         e.bloque = Some(bloque);
         s.historial.push(e);
         s.pasar_a(0);
         self.subir_generacion(id);
         self.errores.remove(&id);
         true
+    }
+
+    /// Lo que una revisión trae del saludo de una charla de a dos que espera (desde 6.3): las tx de sus
+    /// dos wallets a su dirección, en el orden de la cadena. De la firma de una de la otra wallet sale su
+    /// clave pública. El primer saludo que quede en la cadena es el que vale (`Directo::inicio`), y la
+    /// primera respuesta de la otra parte después de él arma el secreto de FrodoKEM: quien saludó lo abre
+    /// con su semilla; quien respondió lo arma de nuevo con la suya (tiene que dar lo que está en la
+    /// cadena). Si el saludo o la respuesta de tu wallet no son de la semilla de acá, la charla es de otro
+    /// dispositivo. No guarda. Devuelve (si cambió algo, si la charla quedó armada).
+    fn leer_saludos(&mut self, id: u64, cartas: &[Carta], ahora: u64) -> (bool, bool) {
+        let Some(s) = self.sala(id) else { return (false, false) };
+        let yo = s.mi_wallet;
+        let Some(d) = s.directo.as_mut().filter(|d| !d.armada()) else { return (false, false) };
+        let Some(semilla) = d.semilla.clone() else { return (false, false) };
+        let otro = d.otro;
+        let mut en_orden: Vec<&Carta> = cartas.iter().filter(|c| c.de == yo || c.de == otro).collect();
+        en_orden.sort_by_key(|c| (c.bloque, c.indice));
+        let mut cambio = false;
+        for c in en_orden {
+            let pos = (c.bloque, c.indice);
+            if c.de == otro
+                && d.llave().is_none()
+                && let Some(llave) = c.prueba.llave().filter(|l| phunes_nucleo::sala5::direccion_de_llave(l) == Some(otro))
+            {
+                d.llave = Some(llave.to_vec());
+                cambio = true;
+            }
+            match phunes_nucleo::sala5::leer_apreton(&c.datos) {
+                Some(Apreton::Saludo(llave_pq)) if d.inicio.as_ref().is_none_or(|i| pos < (i.bloque, i.indice)) => {
+                    // Un saludo de tu wallet que no es el de esta semilla: salió de otro dispositivo.
+                    d.de_otro_dispositivo = c.de == yo && llave_pq != pq::llave_pq(&semilla);
+                    d.inicio = Some(Inicio { de: c.de, llave_pq, bloque: c.bloque, indice: c.indice });
+                    cambio = true;
+                }
+                Some(Apreton::Respuesta(sobre)) => {
+                    let Some(i) = d.inicio.as_ref().filter(|i| c.de != i.de && pos > (i.bloque, i.indice)) else { continue };
+                    let de_frodo = match i.de == yo {
+                        true if d.de_otro_dispositivo => None,
+                        true => pq::decapsular(&semilla, &sobre).ok(),
+                        false => pq::encapsular(&semilla, &i.llave_pq).ok().filter(|(mio, _)| *mio == sobre).map(|(_, secreto)| secreto),
+                    };
+                    let (Some(de_frodo), Some(llave)) = (de_frodo, d.llave()) else {
+                        // Hay respuesta y acá no se puede armar su secreto: es de otro dispositivo.
+                        cambio |= !std::mem::replace(&mut d.de_otro_dispositivo, true);
+                        continue;
+                    };
+                    let hora = if c.hora > 0 { c.hora } else { ahora };
+                    return (true, self.instalar_llave(id, &llave, Some(&de_frodo), c.bloque, hora));
+                }
+                _ => {}
+            }
+        }
+        (cambio, false)
+    }
+
+    /// En qué va el saludo de esa charla de a dos (`None` si no es una que espera).
+    pub fn paso_de_saludo(&self, id: u64) -> Option<PasoSaludo> {
+        let s = self.ver(id)?;
+        let d = s.directo.as_ref().filter(|d| !d.armada())?;
+        Some(match &d.inicio {
+            _ if d.clasica() => PasoSaludo::Vieja,
+            _ if d.de_otro_dispositivo => PasoSaludo::OtroDispositivo,
+            _ if self.saludando(id) => PasoSaludo::Saliendo,
+            Some(i) if i.de == d.otro && d.respuesta.is_some() => PasoSaludo::Respondiste,
+            Some(i) if i.de == d.otro => PasoSaludo::Responder,
+            Some(_) => PasoSaludo::Saludaste { en_cadena: true },
+            None if d.saludo.is_some() => PasoSaludo::Saludaste { en_cadena: false },
+            None => PasoSaludo::Saludar,
+        })
     }
 
     /// Pegar una invitación. Si la sala ya está, se fusiona (regla 4.6) y el nombre y la wallet no se
@@ -2578,12 +2757,14 @@ impl Modelo {
     }
 
     /// Lo que `cadena::revisar` entrega de un pedido: lo que pasa el detector de su tramo, o, en el
-    /// contenido de una charla de a dos que espera la clave de la otra wallet, toda tx de esa wallet
-    /// (de su firma sale la clave).
+    /// contenido de una charla de a dos que espera, toda tx de sus dos wallets (el saludo y su respuesta
+    /// van a la vista, y de la firma de una tx de la otra wallet sale su clave).
     pub fn filtro(&self, id: u64, pedido: &Pedido) -> Filtro {
         let Some(s) = self.ver(id) else { return Filtro::Nada };
-        match s.esperando() {
-            Some(otro) if s.tramo().is_some_and(|t| t.lugar.direccion == pedido.dir) => Filtro::De(otro),
+        // Una de 6.2 que quedó sin armar ya no espera nada.
+        let espera = s.esperando().filter(|_| s.directo.as_ref().is_some_and(|d| !d.clasica()));
+        match espera {
+            Some(otro) if s.tramo().is_some_and(|t| t.lugar.direccion == pedido.dir) => Filtro::Par([s.mi_wallet, otro]),
             _ => self.detector(id, pedido).map_or(Filtro::Nada, Filtro::Detector),
         }
     }
@@ -2795,18 +2976,20 @@ impl Modelo {
             }
         };
         paso.visible = self.errores.remove(&id).is_some();
-        // Una charla de a dos que espera: la primera tx de la otra wallet (`revisar` ya comprobó su
-        // firma) trae su clave pública. Con eso la charla se arma y se lee de nuevo desde ahí.
-        if let Some(otro) = self.ver(id).and_then(SalaLocal::esperando) {
-            let primera = r.cartas.iter().filter(|c| c.de == otro).filter_map(|c| Some((c.prueba.llave()?, c))).min_by_key(|(_, c)| (c.bloque, c.indice));
-            if let Some((llave, c)) = primera {
-                let hora = if c.hora > 0 { c.hora } else { ahora };
-                if self.instalar_llave(id, &llave, c.bloque, hora) {
-                    paso.visible = true;
-                    self.guardar_anotando();
-                    self.ordenar();
-                    return paso;
-                }
+        // Una charla de a dos que espera: el saludo y su respuesta (`revisar` ya comprobó las firmas).
+        // Cuando queda armada, se lee de nuevo desde la respuesta.
+        if self.ver(id).and_then(SalaLocal::esperando).is_some() {
+            let (cambio, armada) = self.leer_saludos(id, &r.cartas, ahora);
+            if armada {
+                paso.visible = true;
+                self.saludos_saliendo.remove(&id);
+                self.guardar_anotando();
+                self.ordenar();
+                return paso;
+            }
+            if cambio {
+                paso.visible = true;
+                self.guardar_anotando();
             }
         }
         let propias: HashSet<[u8; 20]> = self.almacen.wallets.iter().map(|w| w.direccion).collect();
@@ -2941,52 +3124,70 @@ impl Modelo {
         self.rechazo(id).or_else(|| self.ver(id)?.esperando().map(|_| ESPERANDO_CLAVE.to_string()))
     }
 
-    /// Pone en cola un saludo en una charla de a dos que espera la clave de la otra wallet: una tx a su
-    /// dirección, de cuya firma la otra saca tu clave (y desde ahí te puede escribir). Mientras uno está
-    /// saliendo, otro no.
+    /// Pone en cola el paso que te toca del saludo de una charla de a dos que espera: una tx a su
+    /// dirección con tu saludo (tu clave pública de FrodoKEM) o, si la otra wallet saludó primero, con tu
+    /// respuesta a su saludo (qué va se decide al sellar, con lo que diga la cadena en ese momento).
+    /// Mientras uno está saliendo, otro no.
     pub fn preparar_saludo(&mut self, id: u64) -> R<Envio> {
         if let Some(motivo) = self.rechazo(id) {
             return Err(motivo);
         }
         let s = self.ver(id).ok_or(SIN_SALA)?;
-        let d = s.directo.as_ref().filter(|_| s.es_directo()).ok_or("not a direct chat")?;
-        if d.llave().is_some() {
+        let d = s.directo.as_ref().filter(|_| s.es_directo()).ok_or("not a 1:1 chat")?;
+        if d.armada() {
             return Err("you can already write".into());
         }
+        if d.clasica() {
+            return Err(DIRECTO_VIEJO.into());
+        }
+        if d.de_otro_dispositivo {
+            return Err("set up on another device: restore its backup".into());
+        }
         // Uno que ya salió se puede repetir (si el anterior se perdió); uno que está saliendo, no.
-        if self.saludos_saliendo.contains(&id) {
+        if self.saludos_saliendo.contains_key(&id) {
             return Err("already saying hi".into());
         }
         let local = self.local_nuevo();
         // Cuenta como saliendo desde ya (si no sale, se suelta).
-        self.saludos_saliendo.insert(id);
+        self.saludos_saliendo.insert(id, false);
         Ok(Envio { id, local, carga: Carga::Saludo })
     }
 
-    /// ¿Tu saludo en esa charla está saliendo? (puesto en cola y todavía sin tx)
+    /// ¿Tu saludo (o tu respuesta) en esa charla está saliendo? (puesto en cola y todavía sin tx)
     pub fn saludando(&self, id: u64) -> bool {
-        self.saludos_saliendo.contains(&id)
+        self.saludos_saliendo.contains_key(&id)
     }
 
-    /// El saludo de esa charla no salió (o revirtió, o no se confirmó): se puede saludar de nuevo.
+    /// El saludo o la respuesta de esa charla no salió (o revirtió, o no se confirmó): se puede de nuevo.
     /// `tx`: solo si el que está anotado es ese.
     pub fn soltar_saludo(&mut self, id: u64, tx: Option<&str>) {
         self.saludos_saliendo.remove(&id);
         let Some(d) = self.sala(id).and_then(|s| s.directo.as_mut()) else { return };
-        if tx.is_none_or(|tx| d.saludo.as_deref() == Some(tx)) && d.saludo.take().is_some() {
+        let mut soltado = false;
+        for anotada in [&mut d.saludo, &mut d.respuesta] {
+            if tx.is_none_or(|tx| anotada.as_deref() == Some(tx)) {
+                soltado |= anotada.take().is_some();
+            }
+        }
+        if soltado {
             self.guardar_anotando();
         }
     }
 
-    /// `sellar_envio` de un saludo: bytes al azar a la dirección de la charla, desde tu wallet.
+    /// `sellar_envio` de un saludo: a la dirección de la charla, desde tu wallet, tu saludo o, si el
+    /// primer saludo de la cadena es de la otra wallet, tu respuesta a él.
     fn sellar_saludo(&mut self, envio: &Envio) -> R<Despacho> {
         let s = self.ver(envio.id).ok_or(SIN_SALA)?;
-        if s.esperando().is_none() {
-            return Err("you can already write".into());
-        }
+        let d = s.directo.as_ref().filter(|d| !d.armada()).ok_or("you can already write")?;
+        let semilla = d.semilla.as_ref().ok_or(DIRECTO_VIEJO)?;
         let lugar = s.tramo().ok_or(SIN_SALA)?.lugar;
-        let datos = phunes_nucleo::sala5::saludo().map_err(|e| e.to_string())?;
-        Ok(Despacho { chain_id: lugar.chain_id, para: lugar.direccion, datos, de: s.mi_wallet, clave: s.mi_clave.clone() })
+        let (datos, es_respuesta) = match d.inicio.as_ref().filter(|i| i.de == d.otro) {
+            Some(i) => (phunes_nucleo::sala5::respuesta_a_saludo(semilla, &i.llave_pq).map_err(|e| e.to_string())?, true),
+            None => (phunes_nucleo::sala5::saludo(semilla), false),
+        };
+        let despacho = Despacho { chain_id: lugar.chain_id, para: lugar.direccion, datos, de: s.mi_wallet, clave: s.mi_clave.clone() };
+        self.saludos_saliendo.insert(envio.id, es_respuesta);
+        Ok(despacho)
     }
 
     /// Pone en cola un acuse de lectura hasta el mensaje de esa sala cuya tx es `tx`: uno de otra persona
@@ -3329,10 +3530,10 @@ impl Modelo {
         let Some(s) = self.sala(envio.id) else { return };
         // Un saludo queda en la charla (no tiene entrada).
         if envio.carga == Carga::Saludo {
-            if let Some(d) = s.directo.as_mut() {
-                d.saludo = Some(tx.to_string());
+            let es_respuesta = self.saludos_saliendo.remove(&envio.id).unwrap_or(false);
+            if let Some(d) = self.sala(envio.id).and_then(|s| s.directo.as_mut()) {
+                *(if es_respuesta { &mut d.respuesta } else { &mut d.saludo }) = Some(tx.to_string());
             }
-            self.saludos_saliendo.remove(&envio.id);
             self.guardar_anotando();
             return;
         }

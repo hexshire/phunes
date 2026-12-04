@@ -124,8 +124,18 @@ impl Prueba {
         });
     }
 
+    /// La otra persona hace el paso que le toca del saludo de su charla de a dos: saluda o, si acá ya se
+    /// saludó, responde.
+    pub fn otro_saluda(&mut self) {
+        self.en_el_motor(|| {
+            OTRO.with(|o| {
+                o.borrow_mut().as_mut().expect("sin otra persona").saluda();
+            });
+        });
+    }
+
     /// Otra persona (wallet 9) abre una charla de a dos con `con` y lee la cadena una vez (si `con` ya
-    /// saludó, con eso tiene su clave).
+    /// saludó, con eso ve su saludo).
     pub fn otro_crea_directo(&mut self, con: [u8; 20]) {
         self.en_el_motor(move || {
             let mut otro = Otro::directo(ANVIL, &con);

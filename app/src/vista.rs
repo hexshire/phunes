@@ -3,7 +3,7 @@
 
 use phunes_cliente::cadena;
 use phunes_cliente::formato;
-use phunes_cliente::modelo::{Almacen, Clase, De, Entrada, Estado, Importado, MEDIOS, SalaLocal, corto, nombre_medio};
+use phunes_cliente::modelo::{Almacen, Clase, De, Entrada, Estado, Importado, MEDIOS, PasoSaludo, SalaLocal, corto, nombre_medio};
 use phunes_cliente::motor::Cambio;
 use phunes_nucleo::sala5::{FORMATO_1BIT, FORMATO_JPEG};
 
@@ -158,30 +158,53 @@ pub fn barra_de(bloqueada: bool, puede_escribir: bool, esperando: bool) -> Barra
 pub const DIRECTO: &str = "1:1";
 /// Lo que dice "new room" de una charla de a dos.
 pub const AYUDA_DIRECTO: &str =
-    "No invite: only this wallet and theirs can read or write. They open a 1:1 chat with your wallet's address, on the same chain.";
+    "No invite: only this wallet and theirs can read or write. They open a 1:1 chat with your wallet's address, on the same chain. Starting it takes two larger transactions (about 16 kB each).";
 /// Lo que dice la ventana de una charla de a dos en lugar de quién puede cambiarla.
 pub const DIRECTO_FIJO: &str = "1:1: nobody can move it, change its key or add anyone.";
 
-/// "their key" en la ventana de una charla de a dos.
-pub fn rotulo_de_llave(con_llave: bool) -> &'static str {
-    if con_llave { "ok · only you two can read and write" } else { "waiting: they open a 1:1 chat with your address and one of you says hi" }
-}
-
-/// Lo que dice la barra de una charla de a dos que espera la clave de `quien`, según tu saludo.
-pub fn rotulo_de_espera(quien: &str, saludo: Saludo) -> String {
-    match saludo {
-        Saludo::No => format!("Waiting for {quien}. They open a 1:1 chat with your address; then one of you says hi."),
-        Saludo::Saliendo => "saying hi …".into(),
-        Saludo::Salio => format!("You said hi. {quien} can write as soon as they open a 1:1 chat with your address."),
+/// "key" en la ventana de una charla de a dos.
+pub fn rotulo_de_llave(llave: LlaveDirecto) -> &'static str {
+    match llave {
+        LlaveDirecto::Espera => "waiting: one of you says hi and the other answers",
+        LlaveDirecto::Hibrida => "ok · post-quantum (ECDH + FrodoKEM-976): only you two can read and write",
+        LlaveDirecto::Clasica => "ok · made with 6.2: not post-quantum (ECDH only)",
     }
 }
 
-/// Tu saludo en una charla de a dos que espera.
+/// Lo que dice la barra de una charla de a dos que espera a `quien`, según en qué va el saludo.
+pub fn rotulo_de_espera(quien: &str, paso: PasoSaludo) -> String {
+    match paso {
+        PasoSaludo::Saludar => format!("Waiting for {quien}. They open a 1:1 chat with your address; then one of you says hi and the other answers."),
+        PasoSaludo::Saliendo => "sending …".into(),
+        PasoSaludo::Saludaste { .. } => format!("You said hi. Waiting for {quien} to open a 1:1 chat with your address and answer."),
+        PasoSaludo::Responder => format!("{quien} said hi. Answer to start the chat."),
+        PasoSaludo::Respondiste => "You answered. Starting the chat …".into(),
+        PasoSaludo::OtroDispositivo => "This chat was set up on another device with this wallet. Restore that device's backup to open it here.".into(),
+        PasoSaludo::Vieja => "Made with an older version. Delete it and create it again.".into(),
+    }
+}
+
+/// El botón de la barra de una charla de a dos que espera: su rótulo y si se puede tocar. `None`: sin botón.
+pub fn boton_de_espera(paso: PasoSaludo) -> Option<(&'static str, bool)> {
+    match paso {
+        PasoSaludo::Saludar => Some(("say hi · 1 tx", true)),
+        PasoSaludo::Saliendo => Some(("sending …", false)),
+        // Tu saludo todavía no se leyó de la cadena: si se perdió, se puede repetir.
+        PasoSaludo::Saludaste { en_cadena: false } => Some(("say hi again", true)),
+        PasoSaludo::Responder => Some(("answer · 1 tx", true)),
+        PasoSaludo::Saludaste { en_cadena: true } | PasoSaludo::Respondiste | PasoSaludo::OtroDispositivo | PasoSaludo::Vieja => None,
+    }
+}
+
+/// Qué tan fuerte es la clave de una charla de a dos, para su ventana.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Saludo {
-    No,
-    Saliendo,
-    Salio,
+pub enum LlaveDirecto {
+    /// Todavía no está armada.
+    Espera,
+    /// ECDH y FrodoKEM (desde 6.3).
+    Hibrida,
+    /// Solo ECDH (una charla de 6.2).
+    Clasica,
 }
 
 /// La línea que reemplaza a la caja en un canal, para quien solo lee.

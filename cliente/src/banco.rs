@@ -699,7 +699,8 @@ impl Otro {
         Otro { m, id }
     }
 
-    /// En su charla de a dos, saluda: una tx a la dirección de la charla, minada. Devuelve el hash.
+    /// En su charla de a dos, saluda o, si la otra wallet saludó primero, responde: una tx a la dirección
+    /// de la charla, minada. Devuelve el hash.
     pub fn saluda(&mut self) -> String {
         self.lee();
         let envio = self.m.preparar_saludo(self.id).unwrap();
@@ -707,6 +708,11 @@ impl Otro {
         let tx = llega(d.chain_id, &d);
         self.m.enviado(&envio, &tx, ahora());
         tx
+    }
+
+    /// Sella ese envío con lo que ya leyó (sin leer la cadena otra vez) y devuelve lo que saldría.
+    pub fn sella(&mut self, envio: &modelo::Envio) -> Despacho {
+        self.m.sellar_envio(envio, None, ahora()).unwrap()
     }
 
     pub fn invitacion(&self) -> String {

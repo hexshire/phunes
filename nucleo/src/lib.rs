@@ -4,6 +4,7 @@
 
 pub mod juntador;
 pub mod medios;
+pub mod pq;
 pub mod sala5;
 pub mod semilla;
 

@@ -125,11 +125,12 @@ A 1:1 chat is between your wallet and one other address, and only those two wall
 
 - Press `+ new`, set `kind` to `1:1 · only you and one address` and paste their address in `their address`. Pick the chain and your wallet. The name is optional: empty uses their name or their address.
 - The other person does the same with your wallet's address, on the same chain (`copy my address` in the chat).
-- The chat needs the other wallet's key, which comes from any transaction it sends to the chat. Until then the message box says `Waiting for …`.
-- One of you presses `say hi · 1 tx`: the other gets that key and can write right away, and their first message brings theirs. It doesn't matter who opens the chat first or who says hi.
+- Until it is set up, the message box says `Waiting for …`. One of you presses `say hi · 1 tx`, then the other presses `answer · 1 tx`, in any order of opening. Each is a larger transaction (about 16 kB), once per chat.
 - Then it is a chat like any other, with replies, read marks and nudges, and the line `… is here · only you two can read this chat`.
 
 Nobody can move a 1:1 chat, change its key or add anyone. Its address follows from the two wallet addresses: whoever knows both can see that those two wallets write to it, as with any room, but not what they say. A new 1:1 chat with the same person needs another wallet on one side.
+
+Part of its key lives on this device and in its backups, not in the wallet: to have the chat on another device, restore a backup there.
 
 ### After a move or a new key
 
@@ -242,7 +243,11 @@ No. Whoever gets an invite can read every message from that key on, old ones inc
 
 ### Who can read a 1:1 chat?
 
-Only whoever holds the private key of one of its two wallets. Its secret comes from both wallets' keys (each side computes it with its own private key and the other's public key), it is never sent, and frames from any other wallet are dropped before opening them. Whoever has your seed phrase has your wallet, though, and with it your 1:1 chats.
+Only its two wallets, on the devices where it was set up (or their backups). Frames from any other wallet are dropped before opening them.
+
+### Is it post-quantum?
+
+1:1 chats are: reading one takes breaking both secp256k1 and FrodoKEM-976 (post-quantum, and not a NIST standard). Rooms and channels are as safe as the way their invite travelled; a `new key` is not post-quantum.
 
 ### Can a reader post in a channel?
 
@@ -250,7 +255,7 @@ No. Every transaction is signed by the wallet that sends it, and Phunes drops an
 
 ### Is Phunes audited?
 
-No. It has had no independent security audit. It uses standard cryptography (XChaCha20-Poly1305, Argon2id), but treat it as experimental.
+No. It has had no independent security audit. It uses public, well-studied cryptography (XChaCha20-Poly1305, Argon2id, FrodoKEM), but treat it as experimental.
 
 ### What happens to someone who leaves or is removed?
 

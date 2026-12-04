@@ -879,9 +879,9 @@ fn ventana_sala(app: &mut App, ui: &mut Ui, v: &mut Sala) {
         };
         fila(ui, "chain", d.lugar.map(|l| vista::rotulo_cadena(l.chain_id)).unwrap_or_default());
         fila(ui, "room", d.lugar.map(|l| cadena::checksum(&l.direccion)).unwrap_or_default());
-        if let Some((quien, otro, con_llave)) = &d.directo {
+        if let Some((quien, otro, llave)) = &d.directo {
             fila(ui, "1:1 with", format!("{quien} · {}", cadena::checksum(otro)));
-            fila(ui, "their key", vista::rotulo_de_llave(*con_llave).into());
+            fila(ui, "key", vista::rotulo_de_llave(*llave).into());
         }
         ui.label(RichText::new("wallet").color(p.apagado).size(tam::S));
         ui.horizontal_wrapped(|ui| {
@@ -987,7 +987,7 @@ fn ventana_sala(app: &mut App, ui: &mut Ui, v: &mut Sala) {
             1 if d.admin && d.canal => "sure? nobody else can move it or change its authors",
             1 if d.admin => "sure? nobody else can move it or change its key",
             // Un canal no lleva aviso de salida, ni una charla de a dos que todavía no puede escribir.
-            1 if d.canal || d.directo.as_ref().is_some_and(|x| !x.2) => "sure? deletes it here",
+            1 if d.canal || d.directo.as_ref().is_some_and(|x| x.2 == vista::LlaveDirecto::Espera) => "sure? deletes it here",
             1 if d.directo.is_some() => "sure? this tells them and deletes it here",
             1 => "sure? this tells the room and deletes it here",
             2 => "leaving…",

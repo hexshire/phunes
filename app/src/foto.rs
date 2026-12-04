@@ -74,7 +74,8 @@ pub struct Espera {
     pub quien: String,
     /// Tu dirección entera: la que la otra persona necesita.
     pub mi_direccion: String,
-    pub saludo: vista::Saludo,
+    /// En qué va el saludo.
+    pub paso: modelo::PasoSaludo,
 }
 
 /// La cita de un mensaje que responde a otro.
@@ -211,8 +212,8 @@ pub struct DetalleSala {
     pub canal: bool,
     /// Los autores de un canal: cómo se llama cada uno y su wallet.
     pub autores: Vec<(String, [u8; 20])>,
-    /// Una charla de a dos: cómo se llama la otra wallet, su dirección y si ya está su clave.
-    pub directo: Option<(String, [u8; 20], bool)>,
+    /// Una charla de a dos: cómo se llama la otra wallet, su dirección y cómo está su clave.
+    pub directo: Option<(String, [u8; 20], vista::LlaveDirecto)>,
 }
 
 /// Todo lo que la pantalla dibuja.
@@ -453,14 +454,10 @@ pub fn sala_vista(m: &Modelo, s: &modelo::SalaLocal, respondiendo: Option<&str>)
         })));
     }
     let respondiendo = respondiendo.and_then(modelo::referencia_de).and_then(|r| s.respondido(r)).map(|e| vista::cita_de(a, e));
-    let espera = s.esperando().filter(|_| barra == Barra::Espera).map(|otro| Espera {
+    let espera = s.esperando().filter(|_| barra == Barra::Espera).zip(m.paso_de_saludo(s.id)).map(|(otro, paso)| Espera {
         quien: a.quien(&otro),
         mi_direccion: cadena::checksum(&s.mi_wallet),
-        saludo: match s.directo.as_ref().and_then(|d| d.saludo.as_ref()) {
-            _ if m.saludando(s.id) => vista::Saludo::Saliendo,
-            Some(_) => vista::Saludo::Salio,
-            None => vista::Saludo::No,
-        },
+        paso,
     });
     SalaVista {
         id: s.id,
@@ -510,7 +507,14 @@ pub fn detalle(m: &Modelo, id: u64, cambio: Option<Cambio>) -> Option<DetalleSal
         dirs,
         canal: s.es_canal(),
         autores: s.recorrido.autores().iter().map(|w| (a.quien(w), *w)).collect(),
-        directo: s.con_quien().map(|otro| (a.quien(&otro), otro, s.esperando().is_none())),
+        directo: s.con_quien().map(|otro| {
+            let llave = match s.directo.as_ref() {
+                _ if s.esperando().is_some() => vista::LlaveDirecto::Espera,
+                Some(d) if d.clasica() => vista::LlaveDirecto::Clasica,
+                _ => vista::LlaveDirecto::Hibrida,
+            };
+            (a.quien(&otro), otro, llave)
+        }),
     })
 }
 

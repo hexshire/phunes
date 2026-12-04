@@ -14,6 +14,13 @@ opt-level = 3
 [profile.dev.package.blake2]
 opt-level = 3
 
+# FrodoKEM (las charlas de a dos) sin optimizar tarda segundos por clave: las pruebas arman varias.
+[profile.dev.package.frodo-kem]
+opt-level = 3
+
+[profile.dev.package.keccak]
+opt-level = 3
+
 [profile.dev.package.phunes-cliente]
 opt-level = 2
 

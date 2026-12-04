@@ -417,10 +417,13 @@ fn atender(m: &mut Manejo, ctx: &Contexto, orden: &Value) -> Result<Value, Strin
             Ok(json!({ "nombre": s.cabecera.nombre, "wallet": f.wallet.as_ref().map(|w| w.completa.clone()), "espera": s.barra == crate::vista::Barra::Espera }))
         }
         "saludar" => {
-            // "say hi · 1 tx" en la barra de una charla de a dos que espera; la barra pasa a "say hi again".
-            m.tocar("say hi · 1 tx");
-            m.esperar("el saludo", |m| m.hay("say hi again"));
-            Ok(json!(true))
+            // El paso que toca en la barra de una charla de a dos que espera: "say hi · 1 tx" o, si la otra
+            // wallet ya saludó, "answer · 1 tx". Espera a que salga (el botón deja de estar).
+            m.esperar("el botón del saludo", |m| m.hay("say hi · 1 tx") || m.hay("answer · 1 tx"));
+            let boton = if m.hay("answer · 1 tx") { "answer · 1 tx" } else { "say hi · 1 tx" };
+            m.tocar(boton);
+            m.esperar("el saludo", |m| !m.hay(boton) && !m.hay("sending …"));
+            Ok(json!(boton))
         }
         "unirse" => {
             // "join" → "choose file" con el archivo de invitación (el nodo que trae, si acá no hay uno).
@@ -919,7 +922,8 @@ fn atender(m: &mut Manejo, ctx: &Contexto, orden: &Value) -> Result<Value, Strin
                 json!({ "nombre": s.cabecera.nombre, "personas": s.cabecera.personas, "ancho": s.cabecera.ancho, "siempre": s.cabecera.siempre,
                         "bloqueada": s.cabecera.bloqueada, "sin_nodo": s.cabecera.sin_nodo, "cadena": s.cadena, "escribir": s.barra == crate::vista::Barra::Escribir,
                         "solo_lectura": s.barra == crate::vista::Barra::SoloLectura, "autores": s.cabecera.autores,
-                        "espera": s.barra == crate::vista::Barra::Espera, "directo": s.cabecera.directo })
+                        "espera": s.barra == crate::vista::Barra::Espera, "directo": s.cabecera.directo,
+                        "responder": s.espera.as_ref().is_some_and(|e| e.paso == phunes_cliente::modelo::PasoSaludo::Responder) })
             });
             Ok(json!({
                 "elegida": elegida, "wallet": f.wallet.as_ref().map(|w| w.completa.clone()), "nodos": f.nodos, "agenda": f.agenda,

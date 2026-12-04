@@ -262,8 +262,8 @@ fn barra_linea(ui: &mut Ui, p: &Paleta, texto: &str, boton: Option<&str>, color:
     tocado
 }
 
-/// La barra de una charla de a dos que espera la clave de la otra wallet: qué falta, tu dirección para
-/// pasársela y el saludo (una transacción).
+/// La barra de una charla de a dos que espera: qué falta, tu dirección para pasársela y el paso que te
+/// toca del saludo (saludar o responder: una transacción).
 fn barra_espera(app: &mut App, ui: &mut Ui, id: u64, e: &crate::foto::Espera) {
     let p = app.tema.paleta;
     egui::TopBottomPanel::bottom("barra")
@@ -271,15 +271,14 @@ fn barra_espera(app: &mut App, ui: &mut Ui, id: u64, e: &crate::foto::Espera) {
         .frame(egui::Frame::new().fill(p.superficie).inner_margin(egui::Margin::symmetric(16, 10)))
         .show_inside(ui, |ui| {
             linea_arriba(ui, &p);
-            ui.add(egui::Label::new(RichText::new(vista::rotulo_de_espera(&e.quien, e.saludo)).color(p.aviso)).wrap());
+            ui.add(egui::Label::new(RichText::new(vista::rotulo_de_espera(&e.quien, e.paso)).color(p.aviso)).wrap());
             ui.add_space(6.0);
             comun::fila(ui, 28.0, |ui| {
-                let (rotulo, se_puede) = match e.saludo {
-                    vista::Saludo::No => ("say hi · 1 tx", true),
-                    vista::Saludo::Saliendo => ("saying hi …", false),
-                    vista::Saludo::Salio => ("say hi again", true),
-                };
-                if comun::boton_de(ui, rotulo, Clase::Principal, true, se_puede).on_hover_text("sends one transaction to this chat: they get your key from it").clicked() {
+                if let Some((rotulo, se_puede)) = vista::boton_de_espera(e.paso)
+                    && comun::boton_de(ui, rotulo, Clase::Principal, true, se_puede)
+                        .on_hover_text("one transaction to this chat with your part of its post-quantum key (about 16 kB)")
+                        .clicked()
+                {
                     app.mandar(Orden::Saludar { sala: id });
                 }
                 if comun::chico(ui, "copy my address").clicked() {

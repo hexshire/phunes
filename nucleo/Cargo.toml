@@ -13,11 +13,14 @@ bip32 = { version = "0.5", default-features = false, features = ["secp256k1", "s
 bip39 = { version = "2.2", default-features = false, features = ["std"] }
 chacha20poly1305 = "0.10"
 ed25519-dalek = { version = "2", default-features = false, features = ["zeroize"] }
+# La parte post-cuántica de las charlas de a dos: FrodoKEM-976 con SHAKE (sin AES ni OpenSSL), en Rust puro.
+frodo-kem = { version = "0.1", default-features = false, features = ["frodo976shake"] }
 getrandom = "0.2"
 hex = "0.4"
 hkdf = "0.12"
 hmac = "0.12"
 k256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
+rand_core = "0.10"
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"
 sha3 = "0.10"
