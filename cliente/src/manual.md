@@ -225,7 +225,7 @@ Only its creator. In a channel, only the creator changes who the authors are. Ev
 
 Each message is a transaction, and the chain charges a fee for every transaction. It also leaves 1 wei (the smallest unit) in the room, which is how readers notice something new.
 
-The fee depends on the chain and how busy it is; the composer shows it before you send. Base, Optimism and Arbitrum One cost far less than Ethereum. A black-and-white image costs up to about 45 texts; a voice note about 100 texts per minute.
+The fee depends on the chain and how busy it is; the composer shows it before you send. Base, Optimism and Arbitrum One cost far less than Ethereum. A black-and-white image costs up to about 45 texts; a voice note about 100 texts per minute. Long texts go compressed and cost less.
 
 ### Can a message be deleted?
 

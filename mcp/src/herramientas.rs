@@ -687,7 +687,7 @@ async fn send_message(sesion: &Sesion, args: &Map<String, Value>) -> Result<Resp
             Lista::Espera => return Err("room is not synced yet: try again in a moment".into()),
         }
     }
-    let largo = con(|m| m.ver(id).map(|s| costo::largo_de_texto(s, listo.len(), a.is_some()))).ok_or("room is gone")?;
+    let largo = con(|m| m.ver(id).map(|s| costo::largo_de_este_texto(s, &listo, a.is_some()))).ok_or("room is gone")?;
     let comision = costo::estimar(id, &[largo]).await.and_then(|c| c.wei).ok_or("cannot estimate the fee: the node does not answer")?;
     if sesion.gastado.get().saturating_add(comision) > sesion.topes.comision {
         return Err(format!(

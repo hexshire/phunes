@@ -1,6 +1,6 @@
 //! markdown + responder: el formato de los mensajes como lo dibuja cada lado (los bloques que arma la lista
 //! y el texto que se ve, sin las marcas), lo que parece un programa o un link queda como texto, el tope de
-//! 16 000 bytes (uno justo sale en una transacción y llega entero; uno más no sale), y las respuestas: cada
+//! 16 000 bytes (uno justo sale en una transacción, comprimido, y llega entero; uno más no sale), y las respuestas: cada
 //! lado ve la cita del original, con "you" donde corresponde y sin las marcas del formato.
 
 use serde_json::{Value, json};
@@ -91,7 +91,11 @@ pub fn correr(c: &Corrida) -> R<()> {
     c.igual(v["quien"].as_str(), Some(corto(&s.wa).as_str()), "bea: the 16 000-byte text arrives whole")?;
     let txs = anvil.txs_entre(antes + 1, anvil.bloque()?)?;
     let de_ana: Vec<_> = txs.iter().filter(|t| t.0 == s.wa.to_lowercase()).collect();
-    c.exigir(de_ana.len() == 1 && de_ana[0].2 > 16_000, format!("ana: it went in one transaction ({} bytes of data)", de_ana.first().map_or(0, |t| t.2)))?;
+    // Se repite mucho: va comprimido, en mucho menos que sus 16 000 bytes.
+    c.exigir(
+        de_ana.len() == 1 && de_ana[0].2 < 1_000,
+        format!("ana: it went in one transaction, compressed ({} bytes of data for 16 000 of text)", de_ana.first().map_or(0, |t| t.2)),
+    )?;
     // Respuestas, en las dos direcciones.
     let original = "¿dónde nos vemos? **a las 8**";
     texto_de_a(c, &mut s.a, &mut s.b, &s.wa, original, None)?;

@@ -3396,6 +3396,7 @@ dependencies = [
  "hkdf",
  "hmac",
  "k256",
+ "miniz_oxide 0.9.1",
  "rand_core 0.10.1",
  "serde",
  "serde_json",

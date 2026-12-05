@@ -49,7 +49,8 @@ You build both from this repository.
 - **End-to-end encrypted** with XChaCha20-Poly1305. Nodes and the chain see only ciphertext, padded so
   lengths leak little.
 - **Text with Markdown**: bold, italic, underline, strike, code, code blocks, quotes and lists, up to 16,000
-  bytes in one transaction. Links are never clickable.
+  bytes in one transaction. Long texts travel compressed, so they cost a third to a half less gas. Links are
+  never clickable.
 - **Images** from a 1-bit dithered picture in one transaction up to a 1024 px colour JPEG in several, with a
   preview of exactly what will arrive.
 - **Voice notes** in Opus, about a minute per transaction, up to about 20 minutes.
@@ -233,6 +234,9 @@ flowchart LR
   another sender.
 - The plaintext is **padded** to a multiple of 64 bytes up to 2 KiB, and with Padmé above that (at most
   3.4 % extra). The smallest frame is 112 bytes; the largest is 61,488 bytes, about 61 kB of calldata.
+- A text is **compressed** (raw DEFLATE) before encrypting when that makes its frame smaller, which is
+  when it saves at least one padding step: short texts go as they always did, and long ones take a third
+  to a half less calldata (a 1 kB text about 28 % less gas, a full 16 kB one about 59 %).
 - **Who wrote it** comes from the transaction's signature, which Phunes checks itself: it rebuilds the
   signed transaction from what the node returns, its Keccak-256 must equal the transaction hash, and the
   signer recovered from the signature must be the sender. A node can hide transactions, but it cannot make
@@ -264,6 +268,7 @@ bytes of the original's transaction hash; the quote comes from each reader's own
 | 8, 9  | index, part   | one message in up to 20 transactions, up to 1 MB |
 | 10    | read mark     | the first 16 bytes of a message's transaction hash: "read up to here" |
 | 11    | authors       | control frame: a channel's new list of authors |
+| 12    | text, compressed | raw DEFLATE of a text, at most 16,000 bytes once inflated (since 6.4; earlier versions show `unsupported message`) |
 
 A 1:1 chat's hello and answer are not frames: a byte (1 or 2) and a FrodoKEM-976 public key (15,632 bytes)
 or ciphertext (15,792 bytes), in the clear.
@@ -321,7 +326,8 @@ after a move or key change, `retry` sends it all again.
   size and quality, up to 1024 px, in one transaction or several; `gray` makes those levels grayscale, a bit
   smaller. A mark on the slider shows the best level that fits in one transaction, and it starts there; the
   preview is the image exactly as it will arrive. The app encodes and decodes the JPEG itself (YCbCr with
-  half-resolution colour, 4:2:0). In the chat every image is a square thumbnail; a click opens it in a
+  half-resolution colour, 4:2:0), with Huffman tables built for each image: about 10 % smaller than with
+  the standard's example tables, so more quality fits in each transaction. In the chat every image is a square thumbnail; a click opens it in a
   viewer (`save` writes a PNG; `✕`, Escape or a click outside close it; the arrow keys go to the previous
   or next image of the room). One that is not in memory is a square with its size: a click fetches it again
   from the chain, verifies it and opens it.
@@ -383,6 +389,8 @@ address, when, how many transactions and roughly how big.
   move or key change can need a `retry`. After a move everyone needs gas and a node on the new chain.
 - **Nothing can be deleted.** A message stays on the chain, encrypted, for good; **delete room** only removes
   the room from your device.
+- **Long texts are compressed before encrypting**, so a frame's size also says, within the same padding
+  steps, how much a text repeats itself. What it says stays hidden.
 - **No security audit.** Public, well-studied cryptography (XChaCha20-Poly1305, Argon2id, X25519, Ed25519,
   FrodoKEM), none of it made up here, but treat it as experimental.
 
@@ -395,7 +403,7 @@ Ethereum.
 
 | What                                   | Transactions        | Cost, relative to a short text |
 | -------------------------------------- | ------------------- | ------------------------------ |
-| Text, up to 16,000 bytes               | 1                   | grows with its length          |
+| Text, up to 16,000 bytes               | 1                   | grows with its length (long ones go compressed) |
 | Read mark, nudge                       | 1 (smallest frame)  | about the same                 |
 | Black-and-white image                  | 1                   | up to about 45×                |
 | Voice note                             | 1 per minute or so  | about 100× per minute          |

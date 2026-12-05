@@ -33,8 +33,7 @@ pub fn largo_de_nota(s: &SalaLocal, bytes: usize, responde: bool) -> usize {
 /// la referencia al mensaje al que responde).
 pub fn largo_de_marco(s: &SalaLocal, cuerpo: usize, responde: bool) -> usize {
     // S4: la llave va en el marco hasta que la cadena la muestre en este tramo.
-    let con_llave = !s.recorrido.soy_admin() && s.vivo().is_some_and(|t| s.anunciada != Some(t.n));
-    let claro = 1 + if con_llave { 32 } else { 0 } + if responde { LARGO_RESPUESTA } else { 0 } + 1 + crate::modelo::SIN_NOMBRE.len() + 3 + cuerpo;
+    let claro = 1 + if s.lleva_llave() { 32 } else { 0 } + if responde { LARGO_RESPUESTA } else { 0 } + 1 + crate::modelo::SIN_NOMBRE.len() + 3 + cuerpo;
     48 + largo_relleno(claro)
 }
 

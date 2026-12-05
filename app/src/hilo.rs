@@ -69,7 +69,7 @@ pub enum Orden {
     /// Marcar como leído hasta el mensaje de esa tx (un acuse: una transacción, nada en el chat).
     Acuse { sala: u64, tx: String },
     /// Lo que cuesta un texto de tantos bytes en esa sala.
-    EstimarTexto { sala: u64, bytes: usize },
+    EstimarTexto { sala: u64, texto: String },
     /// Lo que cuesta una imagen así (en todas sus transacciones).
     EstimarImagen { sala: u64, formato: u8, ancho: u16, alto: u16, bytes: usize },
     /// Lo que cuesta una nota de voz así (en todas sus transacciones).
@@ -473,11 +473,11 @@ fn esperar(pedido: Pedido, f: impl Future<Output = Result<Valor, String>> + 'sta
     });
 }
 
-/// Lo que cuesta un texto de `bytes` bytes en esa sala: se le pregunta al nodo cuando cambia el largo del
-/// marco (el relleno va de a escalones), como la caja.
-fn estimar_texto(pedido: Pedido, sala: u64, bytes: usize) {
+/// Lo que cuesta ese texto en esa sala, como sale (comprimido si así es más chico): se le pregunta al
+/// nodo cuando cambia el largo del marco (el relleno va de a escalones).
+fn estimar_texto(pedido: Pedido, sala: u64, texto: &str) {
     let responde = motor::respondiendo(sala).is_some();
-    let Some(largo) = con(|m| m.ver(sala).map(|s| costo::largo_de_texto(s, bytes, responde))) else {
+    let Some(largo) = con(|m| m.ver(sala).map(|s| costo::largo_de_este_texto(s, texto, responde))) else {
         return responder(pedido, Ok(Valor::Costo(None)));
     };
     let ahora = red::ahora_ms();
@@ -561,7 +561,7 @@ fn atender(pedido: Pedido, orden: Orden) {
             motor::no_responder(sala);
             responder(pedido, Ok(Valor::Nada));
         }
-        Orden::EstimarTexto { sala, bytes } => estimar_texto(pedido, sala, bytes),
+        Orden::EstimarTexto { sala, texto } => estimar_texto(pedido, sala, &texto),
         Orden::EstimarImagen { sala, formato, ancho, alto, bytes } => {
             let que = Adjunto::Imagen { formato, ancho, alto };
             let responde = motor::respondiendo(sala).is_some();
@@ -802,7 +802,7 @@ mod pruebas {
         });
         assert_eq!(f.salas[0].vista, "you: hola");
         // Lo que cuesta un texto largo: la comisión del nodo.
-        let p = m.pedir(Orden::EstimarTexto { sala: id, bytes: 5000 });
+        let p = m.pedir(Orden::EstimarTexto { sala: id, texto: "x".repeat(5000) });
         assert!(matches!(respuesta(&m, p, &mut foto), Ok(Valor::Costo(Some(w))) if w > 0));
         // La invitación se pide aparte (lleva la clave de la sala).
         let p = m.pedir(Orden::Invitacion { sala: id });

@@ -16,6 +16,12 @@
 //!   mensaje (como una respuesta). Dice "leí hasta acá": ese mensaje y todo lo anterior. Tampoco es un
 //!   mensaje, y va en el marco más chico.
 //! - Texto: hasta `MAX_TEXTO5` bytes, con sus saltos de línea (`limpiar_texto`).
+//! - Texto comprimido (clase 12, desde 6.4): el mismo texto en DEFLATE crudo (RFC 1951), que al abrirse
+//!   tiene que dar a lo sumo `MAX_TEXTO5` bytes. `sellar` lo usa solo cuando el marco queda más chico
+//!   (un escalón de relleno menos, o más): los textos cortos siguen saliendo como TEXTO, byte por byte
+//!   igual que antes, y una versión anterior los sigue leyendo; los largos ocupan entre un tercio y la
+//!   mitad menos (y cuestan eso menos de gas). Comprimir antes de cifrar deja ver algo de cuánto se
+//!   repite el texto en el largo del marco, dentro de los mismos escalones de relleno de siempre.
 //! - Canal (desde 6.1): un tramo puede llevar autores, de 1 a `MAX_AUTORES` direcciones en orden. Solo
 //!   cuenta el contenido cuya tx manda uno de ellos (`from` lo firma la cadena); lo demás se descarta antes
 //!   de descifrar (C2b). Los autores van al final del certificado del tramo y de la invitación (cuenta (1)
@@ -165,6 +171,10 @@ const ACUSE: u8 = 10;
 /// Control (desde 6.1): los autores de un canal cambian. Cuerpo: n nuevo (4) || bloque (8) || cuenta (1)
 /// || autores (20 cada uno, en orden) || certificado del tramo nuevo (64).
 const AUTORES: u8 = 11;
+/// Un texto en DEFLATE crudo (desde 6.4): como TEXTO (puede llevar respuesta), comprimido.
+const TEXTO_Z: u8 = 12;
+/// El nivel de DEFLATE de los textos: el más alto de miniz (y el mismo resultado en cada sistema).
+const NIVEL_TEXTO: u8 = 10;
 /// Lo que va antes de los datos en el cuerpo de IMAGEN: formato, ancho y alto.
 const CABEZA_IMAGEN: usize = 1 + 2 + 2;
 /// Lo que va antes del trozo en un ÍNDICE de imagen (el más largo): qué, ficha, total, marcos, hash e id.
@@ -273,7 +283,7 @@ pub enum Cuerpo {
     /// Un acuse de lectura: la referencia del mensaje leído (los primeros 16 bytes del hash de su tx).
     /// Vale para ese mensaje y todo lo anterior. No es un mensaje del chat.
     Acuse([u8; LARGO_RESPUESTA]),
-    /// Una clase de mensaje que esta versión no conoce (12–15).
+    /// Una clase de mensaje que esta versión no conoce (13–15).
     Desconocido(u8),
 }
 
@@ -716,7 +726,40 @@ impl Detector {
 
 /// ¿Esa clase de marco puede llevar una respuesta?
 fn admite_respuesta(clase: u8) -> bool {
-    matches!(clase, TEXTO | AUDIO | IMAGEN | INDICE)
+    matches!(clase, TEXTO | TEXTO_Z | AUDIO | IMAGEN | INDICE)
+}
+
+/// Lo que va en el cuerpo de un texto ya limpio (`limpiar_texto`), con `cabeza` bytes de claro antes del
+/// cuerpo (tipo, llave, respuesta, apodo y largo): TEXTO tal cual o TEXTO_Z comprimido, lo que dé el
+/// marco más chico. Si dan lo mismo, TEXTO (lo lee cualquier versión).
+fn cuerpo_de_texto(limpio: &str, cabeza: usize) -> (u8, std::borrow::Cow<'_, [u8]>) {
+    let crudo = limpio.as_bytes();
+    // Lo que tiene menos de un escalón de relleno no puede bajar de escalón.
+    if cabeza + crudo.len() <= 64 {
+        return (TEXTO, crudo.into());
+    }
+    let comprimido = miniz_oxide::deflate::compress_to_vec(crudo, NIVEL_TEXTO);
+    if largo_relleno(cabeza + comprimido.len()) < largo_relleno(cabeza + crudo.len()) {
+        (TEXTO_Z, comprimido.into())
+    } else {
+        (TEXTO, crudo.into())
+    }
+}
+
+/// Lo que mide el marco de ese texto como lo sella `sellar` (ya limpio o no: se limpia acá), con o sin la
+/// llave X25519 y la referencia de una respuesta: para decir lo que va a costar antes de mandarlo.
+pub fn largo_de_texto(texto: &str, con_llave: bool, responde: bool) -> usize {
+    let cabeza = 1 + if con_llave { 32 } else { 0 } + if responde { LARGO_RESPUESTA } else { 0 } + 1 + 3;
+    let limpio = limpiar_texto(texto);
+    let (_, cuerpo) = cuerpo_de_texto(&limpio, cabeza);
+    DETECTOR + NONCE + TAG + largo_relleno(cabeza + cuerpo.len())
+}
+
+/// Un texto comprimido (TEXTO_Z) abierto: a lo sumo `MAX_TEXTO5` bytes, o `None` (lo que no abre, o abre
+/// en más que eso, no cuenta; nunca se descomprime más que el tope).
+fn abrir_texto(comprimido: &[u8]) -> Option<String> {
+    let claro = miniz_oxide::inflate::decompress_to_vec_with_limit(comprimido, MAX_TEXTO5).ok()?;
+    Some(limpiar_texto(&String::from_utf8_lossy(&claro)))
 }
 
 /// tipo || [llave] || [respuesta] || largo del apodo || apodo || L (3 bytes) || cuerpo || ceros hasta el relleno.
@@ -833,6 +876,7 @@ fn partir(claro: &[u8]) -> Option<Partes<'_>> {
 fn cuerpo_de(clase: u8, cuerpo: &[u8]) -> Option<Cuerpo> {
     match clase {
         TEXTO if cuerpo.len() <= MAX_TEXTO5 => Some(Cuerpo::Texto(limpiar_texto(&String::from_utf8_lossy(cuerpo)))),
+        TEXTO_Z if cuerpo.len() <= MAX_TEXTO5 => abrir_texto(cuerpo).map(Cuerpo::Texto),
         SALIDA if cuerpo.is_empty() => Some(Cuerpo::Salida),
         AUDIO if cuerpo.len() <= 3 + MAX_AUDIO => {
             let mut c = Cursor(cuerpo);
@@ -858,7 +902,7 @@ fn cuerpo_de(clase: u8, cuerpo: &[u8]) -> Option<Cuerpo> {
         PARTE if cuerpo.len() <= CABEZA_PARTE + TROZO => Parte::leer(cuerpo).map(Cuerpo::Parte),
         ACUSE => cuerpo.try_into().ok().map(Cuerpo::Acuse),
         // La 11 es de control (AUTORES): en la dirección de la sala no cuenta.
-        12..=15 => Some(Cuerpo::Desconocido(clase)),
+        13..=15 => Some(Cuerpo::Desconocido(clase)),
         _ => None,
     }
 }
@@ -1512,8 +1556,13 @@ impl Recorrido {
         let llave = con_llave.then(|| llave_de(&yo.clave, &self.id_sala).1);
         let (llave, responde) = (llave.as_ref(), responde.as_ref());
         let claro = match cuerpo {
-            // Va como se va a leer (limpiar no alarga: el tope ya se miró).
-            Cuerpo::Texto(texto) => armar_claro(TEXTO, llave, responde, apodo, &[limpiar_texto(texto).as_bytes()]),
+            // Va como se va a leer (limpiar no alarga: el tope ya se miró), comprimido si así es más chico.
+            Cuerpo::Texto(texto) => {
+                let limpio = limpiar_texto(texto);
+                let cabeza = 1 + llave.map_or(0, |l| l.len()) + responde.map_or(0, |r| r.len()) + 1 + apodo.len() + 3;
+                let (clase, cuerpo) = cuerpo_de_texto(&limpio, cabeza);
+                armar_claro(clase, llave, responde, apodo, &[&cuerpo])
+            }
             // Un aviso de salida no responde a nada: con respuesta, `armar_claro` no lo arma.
             Cuerpo::Salida => armar_claro(SALIDA, llave, responde, apodo, &[]),
             // Un zumbido tampoco.
@@ -2053,6 +2102,20 @@ mod pruebas {
         Cuerpo::Texto(t.into())
     }
 
+    /// `n` caracteres ASCII que no se repiten de ninguna forma que DEFLATE aproveche (para medir el
+    /// relleno de un texto que sale tal cual, sin comprimir).
+    fn sin_repetir(n: usize) -> String {
+        let mut x = 0x2545_f491_4f6c_dd1du64;
+        (0..n)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                char::from(b'!' + (x % 94) as u8)
+            })
+            .collect()
+    }
+
     fn foto(ancho: u16, alto: u16, datos: Vec<u8>) -> Cuerpo {
         Cuerpo::Imagen { formato: FORMATO_1BIT, ancho, alto, datos }
     }
@@ -2261,8 +2324,8 @@ mod pruebas {
             "01e136bdd4576696404142434445464748494a4b4c4d4e4f5051525354555657ed07e6a8ab9f75943cc86312d8d8b8508ddde2d7ca28cc0b6601e47bcf22cac97f0c1320647085db148b6777a26d05f31f7ce57118a3ae7b06fa26933105e63c6ac09454cdd49771ac4f373b75b51762"
         );
         assert_eq!(r.leer(0, &yo.direccion, &s.datos, (99, 0)), mensaje("", texto("hola")));
-        // Sin nombre, un texto de hasta 59 bytes entra en 112 (con llave, hasta 27).
-        let largo = |t: usize, con_llave: bool| r.sellar(&yo, "", &texto(&"x".repeat(t)), con_llave, None).unwrap().datos.len();
+        // Sin nombre, un texto (que no se comprime) de hasta 59 bytes entra en 112 (con llave, hasta 27).
+        let largo = |t: usize, con_llave: bool| r.sellar(&yo, "", &texto(&sin_repetir(t)), con_llave, None).unwrap().datos.len();
         assert_eq!((largo(59, false), largo(60, false), largo(27, true), largo(28, true)), (112, 176, 112, 176));
 
         // La mudanza y el cambio de clave.
@@ -2414,11 +2477,11 @@ mod pruebas {
         let largo = |apodo: &str, t: &str, con_llave: bool| r.sellar(&yo, apodo, &texto(t), con_llave, None).unwrap().datos.len();
         assert_eq!(largo("zorzal", "hola", false), 112);
         assert_eq!(largo("a", "hola", false), largo("un apodo bastante largo", "chau, nos vemos", false));
-        // apodo + texto: hasta 59 bytes entra en 112; con llave, hasta 27.
-        assert_eq!(largo("zorzal", &"x".repeat(53), false), 112);
-        assert_eq!(largo("zorzal", &"x".repeat(54), false), 176);
-        assert_eq!(largo("zorzal", &"x".repeat(21), true), 112);
-        assert_eq!(largo("zorzal", &"x".repeat(22), true), 176);
+        // apodo + texto (que no se comprime): hasta 59 bytes entra en 112; con llave, hasta 27.
+        assert_eq!(largo("zorzal", &sin_repetir(53), false), 112);
+        assert_eq!(largo("zorzal", &sin_repetir(54), false), 176);
+        assert_eq!(largo("zorzal", &sin_repetir(21), true), 112);
+        assert_eq!(largo("zorzal", &sin_repetir(22), true), 176);
         // La nota de voz más grande que se puede mandar.
         let nota = Cuerpo::Audio { codec: CODEC_OPUS, ds: 500, bytes: vec![7; MAX_AUDIO] };
         let lleno = r.sellar(&yo, &"n".repeat(MAX_APODO), &nota, true, None).unwrap();
@@ -2514,10 +2577,12 @@ mod pruebas {
         assert_eq!(lee(&claro_crudo(ZUMBIDO, b"", 0, b"")), mensaje("", Cuerpo::Zumbido));
         assert_eq!(lee(&claro_crudo(ZUMBIDO, b"pepa", 1, b"x")), Hecho::Nada);
         assert_eq!(lee(&claro_crudo(ZUMBIDO, b"pepa", 4, b"algo")), Hecho::Nada);
-        // Clases que no se conocen (12–15): una línea, sin contenido. La 0 no existe. La 8 y la 9 (índice
+        // Clases que no se conocen (13–15): una línea, sin contenido. La 0 no existe. La 8 y la 9 (índice
         // y parte de un adjunto en varias transacciones) se conocen desde la 5.4, la 10 (acuse) desde
-        // la 5.7: mal formadas no cuentan. La 11 (AUTORES, desde 6.1) es de control: acá no cuenta.
-        assert_eq!(lee(&claro_crudo(12, b"pepa", 4, b"algo")), mensaje("pepa", Cuerpo::Desconocido(12)));
+        // la 5.7, la 12 (texto comprimido) desde la 6.4: mal formadas no cuentan. La 11 (AUTORES, desde
+        // 6.1) es de control: acá no cuenta.
+        assert_eq!(lee(&claro_crudo(13, b"pepa", 4, b"algo")), mensaje("pepa", Cuerpo::Desconocido(13)));
+        assert_eq!(lee(&claro_crudo(TEXTO_Z, b"pepa", 4, b"algo")), Hecho::Nada);
         assert_eq!(lee(&claro_crudo(AUTORES, b"pepa", 4, b"algo")), Hecho::Nada);
         assert_eq!(lee(&claro_crudo(ACUSE, b"pepa", 4, b"algo")), Hecho::Nada);
         assert_eq!(lee(&claro_crudo(15, b"pepa", 0, b"")), mensaje("pepa", Cuerpo::Desconocido(15)));
@@ -2996,8 +3061,8 @@ mod pruebas {
         // El bit en una clase que no la admite: el marco no cuenta (aunque lo demás esté bien).
         assert_eq!(leido(&claro_con(SALIDA, &[], b"pepa", b"")), mensaje("pepa", Cuerpo::Salida));
         assert_eq!(leido(&claro_con(SALIDA | LLEVA_RESPUESTA, &a, b"pepa", b"")), Hecho::Nada);
-        assert_eq!(leido(&claro_con(12, &[], b"pepa", b"algo")), mensaje("pepa", Cuerpo::Desconocido(12)));
-        for clase in [0, SALIDA, MUDANZA, CLAVE, ZUMBIDO, PARTE, ACUSE, AUTORES, 12, 15] {
+        assert_eq!(leido(&claro_con(13, &[], b"pepa", b"algo")), mensaje("pepa", Cuerpo::Desconocido(13)));
+        for clase in [0, SALIDA, MUDANZA, CLAVE, ZUMBIDO, PARTE, ACUSE, AUTORES, 13, 15] {
             assert_eq!(leido(&claro_con(clase | LLEVA_RESPUESTA, &a, b"pepa", b"")), Hecho::Nada, "clase {clase}");
             assert_eq!(leido(&claro_con(clase | LLEVA_RESPUESTA | LLEVA_LLAVE, &[7; 48], b"pepa", b"")), Hecho::Nada, "clase {clase}");
         }
@@ -3072,20 +3137,24 @@ mod pruebas {
         // Una respuesta corta cuesta lo mismo que un mensaje corto: el marco más chico (112 bytes).
         assert_eq!(largo("zorzal", "hola", false, a), MIN_DATOS);
         assert_eq!(largo("zorzal", "hola", false, a), largo("zorzal", "hola", false, None));
-        // Son 16 bytes menos de lugar: apodo + texto hasta 43 bytes entra en 112 (sin respuesta, 59).
-        assert_eq!(largo("zorzal", &"x".repeat(37), false, a), 112);
-        assert_eq!(largo("zorzal", &"x".repeat(38), false, a), 176);
-        assert_eq!(largo("zorzal", &"x".repeat(53), false, None), 112);
+        // Son 16 bytes menos de lugar: apodo + texto (que no se comprime) hasta 43 bytes entra en 112 (sin
+        // respuesta, 59).
+        assert_eq!(largo("zorzal", &sin_repetir(37), false, a), 112);
+        assert_eq!(largo("zorzal", &sin_repetir(38), false, a), 176);
+        assert_eq!(largo("zorzal", &sin_repetir(53), false, None), 112);
         // Con la llave (los primeros mensajes de alguien en un tramo): hasta 11 bytes; después, 176.
-        assert_eq!(largo("zorzal", &"x".repeat(5), true, a), 112);
-        assert_eq!(largo("zorzal", &"x".repeat(6), true, a), 176);
-        assert_eq!(largo("zorzal", &"x".repeat(69), true, a), 176);
-        assert_eq!(largo("zorzal", &"x".repeat(70), true, a), 240);
-        // Nunca más que un escalón del relleno por encima del mismo mensaje sin respuesta.
-        for n in [0, 1, 37, 38, 100, 101, 500, 1000, MAX_TEXTO5] {
-            let (con, sin) = (largo("zorzal", &"x".repeat(n), false, a), largo("zorzal", &"x".repeat(n), false, None));
+        assert_eq!(largo("zorzal", &sin_repetir(5), true, a), 112);
+        assert_eq!(largo("zorzal", &sin_repetir(6), true, a), 176);
+        assert_eq!(largo("zorzal", &sin_repetir(69), true, a), 176);
+        assert_eq!(largo("zorzal", &sin_repetir(70), true, a), 240);
+        // Hasta 2 KiB (escalones de 64), nunca más que un escalón por encima del mismo mensaje sin respuesta;
+        // arriba (Padmé), nunca menos.
+        for n in [0, 1, 37, 38, 100, 101, 500, 1000] {
+            let (con, sin) = (largo("zorzal", &sin_repetir(n), false, a), largo("zorzal", &sin_repetir(n), false, None));
             assert!(con == sin || con == sin + 64, "{n}: {sin} → {con}");
         }
+        let (con, sin) = (largo("zorzal", &sin_repetir(MAX_TEXTO5), false, a), largo("zorzal", &sin_repetir(MAX_TEXTO5), false, None));
+        assert!(con >= sin, "{sin} → {con}");
         // La nota de voz y la imagen más grandes, con llave, respuesta y el apodo más largo, entran en un marco.
         let nota = Cuerpo::Audio { codec: CODEC_OPUS, ds: 500, bytes: vec![7; MAX_AUDIO] };
         let llena = r.sellar(&yo, &"n".repeat(MAX_APODO), &nota, true, a).unwrap();
@@ -3348,14 +3417,19 @@ mod pruebas {
         }
         assert_eq!(lee(&claro_crudo(TEXTO, b"", MAX_TEXTO5, &[b'x'; MAX_TEXTO5])), mensaje("", texto(&"x".repeat(MAX_TEXTO5))));
         assert_eq!(lee(&claro_crudo(TEXTO, b"", MAX_TEXTO5 + 1, &[b'x'; MAX_TEXTO5 + 1])), Hecho::Nada);
-        // El marco del texto más largo (con llave, respuesta y el apodo más largo): lejos del tope de un
-        // marco, que no cambia; el relleno es el de siempre.
-        let mayor = r.sellar(&yo, &"n".repeat(MAX_APODO), &texto(&lleno), true, Some(serie(0xa0))).unwrap();
-        assert_eq!(mayor.datos.len(), 48 + largo_relleno(1 + 32 + 16 + 1 + MAX_APODO + 3 + MAX_TEXTO5));
-        assert_eq!(mayor.datos.len(), 16_432);
+        // El marco más grande de un texto (con llave, respuesta y el apodo más largo): sin comprimir (si
+        // comprimido no fuera más chico) mediría esto, lejos del tope de un marco, que no cambia. Nunca más.
+        assert_eq!(48 + largo_relleno(1 + 32 + 16 + 1 + MAX_APODO + 3 + MAX_TEXTO5), 16_432);
+        let sin_comprimir = sin_repetir(MAX_TEXTO5);
+        let mayor = r.sellar(&yo, &"n".repeat(MAX_APODO), &texto(&sin_comprimir), true, Some(serie(0xa0))).unwrap();
+        assert!(mayor.datos.len() <= 16_432);
+        assert_eq!(ida(&sin_comprimir), mensaje("", texto(&sin_comprimir)));
         assert_eq!((MAX_DATOS, MIN_DATOS), (61_488, 112));
-        // Hasta 1000 bytes el marco mide lo mismo que antes de este tope.
-        assert_eq!(r.sellar(&yo, "", &texto(&"x".repeat(1000)), false, None).unwrap().datos.len(), 48 + largo_relleno(1 + 1 + 3 + 1000));
+        // Uno que se repite, comprimido: mucho menos.
+        let comprimido = r.sellar(&yo, &"n".repeat(MAX_APODO), &texto(&lleno), true, Some(serie(0xa0))).unwrap();
+        assert!(comprimido.datos.len() < 1000, "{}", comprimido.datos.len());
+        // Un texto nunca mide más que sin comprimir.
+        assert!(r.sellar(&yo, "", &texto(&sin_repetir(1000)), false, None).unwrap().datos.len() <= 48 + largo_relleno(1 + 1 + 3 + 1000));
     }
 
     #[test]
@@ -4851,4 +4925,96 @@ mod pruebas {
         assert_eq!(hex::encode(direccion_de_llave(&p1).unwrap()), "70997970c51812dc3a010c7d01b50e0d17dc79c8");
     }
 
+    // ---------- textos comprimidos (desde 6.4) ----------
+
+    /// Un texto largo con forma de chat (se repite como se repite un texto de verdad).
+    fn texto_largo(bytes: usize) -> String {
+        let base = "Resumen de la reunión del martes: el presupuesto quedó aprobado, falta definir el **proveedor** y \
+                    la próxima reunión es el jueves a las diez. Cualquier cosa me avisan por acá.\n";
+        let mut t = base.repeat(bytes / base.len() + 1);
+        let mut corte = bytes;
+        while !t.is_char_boundary(corte) {
+            corte -= 1;
+        }
+        t.truncate(corte);
+        t
+    }
+
+    /// La clase del claro de un marco ya sellado (abierto con el secreto del tramo).
+    fn clase_de(r: &Recorrido, de: &Wallet, datos: &[u8]) -> u8 {
+        let t = &r.tramos[0];
+        let claro = descifrar(&t.secreto, &r.id_sala, t.n, &t.lugar, &de.direccion, datos).unwrap();
+        claro[0] & 0x0f
+    }
+
+    #[test]
+    fn textos_largos_viajan_comprimidos() {
+        let (r, yo) = (sala_fija(), wallet(7));
+        for bytes in [300, 1000, 4000, MAX_TEXTO5 - 10] {
+            let t = texto_largo(bytes);
+            let s = r.sellar(&yo, "", &texto(&t), false, None).unwrap();
+            assert_eq!(clase_de(&r, &yo, &s.datos), TEXTO_Z, "{bytes} bytes");
+            // Más chico que como iba antes, y lo que dice `largo_de_texto`.
+            let antes = DETECTOR + NONCE + TAG + largo_relleno(1 + 1 + 3 + t.len());
+            assert!(s.datos.len() * 2 < antes || bytes < 1000, "{bytes}: {} de {antes}", s.datos.len());
+            assert!(s.datos.len() < antes);
+            assert_eq!(s.datos.len(), largo_de_texto(&t, false, false));
+            // Se lee igual que el texto de siempre.
+            assert_eq!(r.leer(0, &yo.direccion, &s.datos, (100, 0)), mensaje("", texto(&limpiar_texto(&t))));
+        }
+        // Con llave y como respuesta, también (y `largo_de_texto` lo sabe).
+        let t = texto_largo(2000);
+        let s = r.sellar(&yo, "", &texto(&t), true, Some([5; 16])).unwrap();
+        assert_eq!(clase_de(&r, &yo, &s.datos), TEXTO_Z);
+        assert_eq!(s.datos.len(), largo_de_texto(&t, true, true));
+        let Hecho::Mensaje { cuerpo, responde, llave, .. } = r.leer(0, &yo.direccion, &s.datos, (100, 0)) else { panic!("no se leyó") };
+        assert_eq!((cuerpo, responde, llave.is_some()), (texto(&limpiar_texto(&t)), Some([5; 16]), true));
+    }
+
+    #[test]
+    fn textos_cortos_salen_como_siempre() {
+        let (r, yo) = (sala_fija(), wallet(7));
+        // Lo que no baja un escalón de relleno sale como TEXTO, tal cual (lo lee cualquier versión).
+        for t in ["hola", "dale, nos vemos a las 8", "jaja sí, después te paso la dirección"] {
+            let s = r.sellar(&yo, "", &texto(t), false, None).unwrap();
+            assert_eq!(clase_de(&r, &yo, &s.datos), TEXTO, "{t}");
+            assert_eq!(s.datos.len(), largo_de_texto(t, false, false));
+        }
+        // Uno de algo más de un escalón que se repite un poco ya baja al marco más chico.
+        let medio = "jajajaja ".repeat(9);
+        let s = r.sellar(&yo, "", &texto(&medio), false, None).unwrap();
+        assert_eq!((clase_de(&r, &yo, &s.datos), s.datos.len()), (TEXTO_Z, MIN_DATOS));
+        // El vector de siempre sigue siendo el mismo (un texto corto no cambió de formato).
+        let s = r.sellar_con(&serie(0x40), &yo, "", &texto("hola"), false, None).unwrap();
+        assert_eq!(s.datos.len(), MIN_DATOS);
+    }
+
+    #[test]
+    fn textos_comprimidos_mal_formados() {
+        let (r, yo) = (sala_fija(), wallet(7));
+        let lugar = r.tramos[0].lugar;
+        let leido = |cuerpo: &[u8]| {
+            let claro = armar_claro(TEXTO_Z, None, None, "", &[cuerpo]).unwrap();
+            r.leer(0, &yo.direccion, &marco(&r, 0, &lugar, &yo, &claro), (100, 0))
+        };
+        // Bien formado: se lee.
+        let bien = miniz_oxide::deflate::compress_to_vec("hola **che**".as_bytes(), 10);
+        assert_eq!(leido(&bien), mensaje("", texto("hola **che**")));
+        // Lo que no es DEFLATE, o está cortado: no cuenta.
+        assert_eq!(leido(b"algo"), Hecho::Nada);
+        assert_eq!(leido(&bien[..bien.len() - 2]), Hecho::Nada);
+        assert_eq!(leido(&[]), Hecho::Nada);
+        // Una bomba (20 MB de ceros en unos pocos KB) o algo que abre en un byte más del tope: no cuenta, y
+        // no se descomprime más que el tope.
+        let bomba = miniz_oxide::deflate::compress_to_vec(&vec![b'a'; 12_000_000], 10);
+        assert!(bomba.len() <= MAX_TEXTO5);
+        assert_eq!(leido(&bomba), Hecho::Nada);
+        let justo = miniz_oxide::deflate::compress_to_vec(&vec![b'a'; MAX_TEXTO5], 10);
+        assert_eq!(leido(&justo), mensaje("", texto(&"a".repeat(MAX_TEXTO5))));
+        let de_mas = miniz_oxide::deflate::compress_to_vec(&vec![b'a'; MAX_TEXTO5 + 1], 10);
+        assert_eq!(leido(&de_mas), Hecho::Nada);
+        // Lo que abre se limpia como cualquier texto (sin controles ni caracteres de dirección).
+        let sucio = miniz_oxide::deflate::compress_to_vec("a\u{202E}b\x07c".as_bytes(), 10);
+        assert_eq!(leido(&sucio), mensaje("", texto("a b c")));
+    }
 }

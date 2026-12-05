@@ -38,10 +38,16 @@ impl Costo {
     }
 }
 
-/// Lo que va a medir en esa sala el marco (v5) de un texto de `bytes` bytes. `responde`: va como
-/// respuesta a otro mensaje.
+/// Lo que va a medir en esa sala el marco (v5) de un texto de `bytes` bytes, sin comprimir (lo más que
+/// puede medir). `responde`: va como respuesta a otro mensaje.
 pub fn largo_de_texto(s: &SalaLocal, bytes: usize, responde: bool) -> usize {
     largo_de_marco(s, bytes, responde)
+}
+
+/// Lo que va a medir en esa sala el marco de ese texto, como sale: comprimido si así es más chico
+/// (`sala5::largo_de_texto`, desde 6.4). Para decir lo que cuesta antes de mandarlo.
+pub fn largo_de_este_texto(s: &SalaLocal, texto: &str, responde: bool) -> usize {
+    phunes_nucleo::sala5::largo_de_texto(texto, s.lleva_llave(), responde)
 }
 
 /// Lo que cuesta mandar a esa sala un marco por cada largo de `largos` (una transacción cada uno), con
@@ -101,6 +107,23 @@ mod pruebas {
         banco::cadena(ANVIL).caida = Some("boom".into());
         assert_eq!(esperar(estimar(id, &[largo])), None);
         banco::cadena(ANVIL).caida = None;
+        banco::cerrar();
+    }
+
+    #[test]
+    fn un_texto_largo_cuesta_como_sale_comprimido() {
+        let (_registro, id) = banco::con_sala(ANVIL);
+        let largo = "Resumen: el presupuesto quedó aprobado, falta definir el proveedor. ".repeat(60);
+        let corto = "hola, ¿cómo andás?";
+        con(|m| {
+            let s = m.ver(id).unwrap();
+            // Un texto que se repite mide mucho menos de lo que mediría tal cual; uno corto, lo mismo.
+            assert!(largo_de_este_texto(s, &largo, false) * 3 < largo_de_texto(s, largo.len(), false));
+            assert_eq!(largo_de_este_texto(s, corto, false), largo_de_texto(s, corto.len(), false));
+            // Y es lo que sale de verdad.
+            let sellado = s.recorrido.sellar(&phunes_nucleo::Wallet::desde_clave(&s.mi_clave).unwrap(), "", &phunes_nucleo::sala5::Cuerpo::Texto(largo.clone()), s.lleva_llave(), None).unwrap();
+            assert_eq!(sellado.datos.len(), largo_de_este_texto(s, &largo, false));
+        });
         banco::cerrar();
     }
 }

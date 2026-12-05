@@ -363,7 +363,8 @@ fn linea_arriba(ui: &mut Ui, p: &crate::tema::Paleta) {
 fn fila(app: &mut App, ui: &mut Ui, sala: &SalaVista) {
     let p = app.tema.paleta;
     let id = egui::Id::new(CAJA);
-    let bytes = motor::texto_listo(&app.caja.texto).len();
+    let listo = motor::texto_listo(&app.caja.texto);
+    let bytes = listo.len();
     let pasado = bytes > MAX_TEXTO5;
     // Lo que cuesta un texto largo: se pregunta un momento después de la última tecla.
     if bytes > costo::DESDE && !pasado && app.caja.preguntado != Some((sala.id, bytes)) {
@@ -371,7 +372,7 @@ fn fila(app: &mut App, ui: &mut Ui, sala: &SalaVista) {
             Some(t) if t.elapsed() >= PAUSA_COSTO => {
                 app.caja.cambio = None;
                 app.caja.preguntado = Some((sala.id, bytes));
-                app.pedir(Orden::EstimarTexto { sala: sala.id, bytes }, Espera::CostoTexto { sala: sala.id });
+                app.pedir(Orden::EstimarTexto { sala: sala.id, texto: listo.clone() }, Espera::CostoTexto { sala: sala.id });
             }
             Some(t) => ui.ctx().request_repaint_after(PAUSA_COSTO.saturating_sub(t.elapsed())),
             None => app.caja.cambio = Some(Instant::now()),

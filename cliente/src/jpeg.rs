@@ -3,9 +3,11 @@
 //! sistema. Así se ve igual en todos lados, y una imagen armada para dañar no llega al decodificador
 //! del sistema.
 //!
-//! - Codificar: JPEG de línea base (SOF0), 8 bits, con las tablas de cuantización y de Huffman de ejemplo
-//!   del estándar (ITU T.81, anexo K), escaladas por `calidad` (1 a 100). En grises, un componente con
-//!   las de luminancia. En color, YCbCr (las fórmulas de JFIF) con el color a la mitad de resolución en
+//! - Codificar: JPEG de línea base (SOF0), 8 bits, con las tablas de cuantización de ejemplo del estándar
+//!   (ITU T.81, anexo K), escaladas por `calidad` (1 a 100), y tablas de Huffman hechas para cada imagen
+//!   (desde 6.4, como el anexo K.2: se cuentan los símbolos y se arma el código más corto, de hasta 16
+//!   bits; un 5 a 10 % menos que con las de ejemplo, y cualquier decodificador las lee). En grises, un
+//!   componente con las de luminancia. En color, YCbCr (las fórmulas de JFIF) con el color a la mitad de resolución en
 //!   cada sentido (4:2:0: por cada 16 × 16 píxeles, cuatro bloques de luz y uno de cada color), la luz
 //!   con las de luminancia y el color con las de crominancia. Escrito acá (unas 250 líneas): el
 //!   codificador en Rust que hay (`jpeg-encoder`) trae código bajo la licencia de IJG.
@@ -108,14 +110,10 @@ fn tabla_de(base: &[u16; 64], calidad: u8) -> [u8; 64] {
     base.map(|b| ((u32::from(b) * escala + 50) / 100).clamp(1, 255) as u8)
 }
 
-/// Lo que hace falta para codificar los bloques de un componente: su tabla de cuantización (orden
-/// natural) y sus códigos de Huffman (DC y AC).
-struct Componente {
-    q: [u8; 64],
-    dc: [(u16, u8); 256],
-    ac: [(u16, u8); 256],
-    /// El DC del bloque anterior de este componente.
-    anterior: i32,
+/// Un bloque ya cuantizado: sus coeficientes (orden natural) y de qué componente es (su lugar en el scan).
+struct Cuantizado {
+    comp: usize,
+    coef: [i16; 64],
 }
 
 /// Bits a bytes, con un 0 después de cada 0xFF.
@@ -175,9 +173,9 @@ fn segmento(salida: &mut Vec<u8>, marca: u8, cuerpo: &[u8]) {
     salida.extend_from_slice(cuerpo);
 }
 
-/// Codifica un bloque de 8 × 8 de ese componente (`valores`: las muestras menos 128, por filas): DCT,
-/// cuantización y Huffman.
-fn bloque(bits: &mut Bits, c: &mut Componente, valores: &[[f32; 8]; 8], cos: &[[f32; 8]; 8]) {
+/// La DCT de un bloque de 8 × 8 (`valores`: las muestras menos 128, por filas), cuantizada con `q` (orden
+/// natural).
+fn cuantizar(q: &[u8; 64], valores: &[[f32; 8]; 8], cos: &[[f32; 8]; 8]) -> [i16; 64] {
     // DCT por filas y después por columnas.
     let mut filas = [[0f32; 8]; 8];
     for (y, fila) in filas.iter_mut().enumerate() {
@@ -185,39 +183,172 @@ fn bloque(bits: &mut Bits, c: &mut Componente, valores: &[[f32; 8]; 8], cos: &[[
             *f = (0..8).map(|x| cos[u][x] * valores[y][x]).sum();
         }
     }
-    let mut coef = [0i32; 64];
+    let mut coef = [0i16; 64];
     for v in 0..8 {
         for u in 0..8 {
             let f: f32 = (0..8).map(|y| cos[v][y] * filas[y][u]).sum();
-            coef[v * 8 + u] = (f / f32::from(c.q[v * 8 + u])).round() as i32;
+            coef[v * 8 + u] = (f / f32::from(q[v * 8 + u])).round() as i16;
         }
     }
+    coef
+}
+
+/// Los símbolos de Huffman de un bloque, en orden, a `f(es_ac, símbolo, bits, cuántos bits)`. `anterior`:
+/// el DC del bloque anterior del mismo componente (queda el de este).
+fn simbolos(coef: &[i16; 64], anterior: &mut i32, mut f: impl FnMut(bool, u8, u16, u8)) {
     // DC: la diferencia con el bloque anterior del mismo componente.
-    let (largo, valor) = categoria(coef[0] - c.anterior);
-    c.anterior = coef[0];
-    bits.poner(c.dc[usize::from(largo)].0, c.dc[usize::from(largo)].1);
-    bits.poner(valor, largo);
+    let (largo, valor) = categoria(i32::from(coef[0]) - *anterior);
+    *anterior = i32::from(coef[0]);
+    f(false, largo, valor, largo);
     // AC: (ceros antes, categoría), en zigzag; 0xF0 = 16 ceros, 0x00 = el resto son ceros.
     let mut ceros = 0u8;
     for i in ZIGZAG.iter().skip(1) {
-        let v = coef[*i];
+        let v = i32::from(coef[*i]);
         if v == 0 {
             ceros += 1;
             continue;
         }
         while ceros >= 16 {
-            bits.poner(c.ac[0xf0].0, c.ac[0xf0].1);
+            f(true, 0xf0, 0, 0);
             ceros -= 16;
         }
         let (largo, valor) = categoria(v);
-        let simbolo = usize::from(ceros << 4 | largo);
-        bits.poner(c.ac[simbolo].0, c.ac[simbolo].1);
-        bits.poner(valor, largo);
+        f(true, ceros << 4 | largo, valor, largo);
         ceros = 0;
     }
     if ceros > 0 {
-        bits.poner(c.ac[0].0, c.ac[0].1);
+        f(true, 0x00, 0, 0);
     }
+}
+
+/// La tabla de Huffman más corta para esas frecuencias (símbolo → veces), con códigos de hasta 16 bits y
+/// sin el de solo unos: el procedimiento del anexo K.2 de T.81 (el de libjpeg). Devuelve cuántos códigos
+/// de cada largo (1 a 16) y los símbolos usados, de los más cortos a los más largos.
+fn tabla_optima(frecuencias: &[u32; 256]) -> ([u8; 16], Vec<u8>) {
+    // Un símbolo de más (el 256), con frecuencia 1: se lleva el código más largo, que es el de solo unos,
+    // y al final se saca.
+    let mut frec = [0u64; 257];
+    for (f, n) in frec.iter_mut().zip(frecuencias) {
+        *f = u64::from(*n);
+    }
+    frec[256] = 1;
+    let mut largo = [0usize; 257];
+    let mut siguiente = [usize::MAX; 257];
+    loop {
+        // Los dos de frecuencia más baja (con empate, el de número más alto primero).
+        let menor = |salvo: usize| (0..257).filter(|i| frec[*i] > 0 && *i != salvo).min_by_key(|i| (frec[*i], std::cmp::Reverse(*i)));
+        let Some(c1) = menor(usize::MAX) else { break };
+        let Some(c2) = menor(c1) else { break };
+        frec[c1] += frec[c2];
+        frec[c2] = 0;
+        // Cada uno de los dos árboles (una lista enlazada) baja un nivel, y el segundo va detrás del primero.
+        let mut c = c1;
+        largo[c] += 1;
+        while siguiente[c] != usize::MAX {
+            c = siguiente[c];
+            largo[c] += 1;
+        }
+        siguiente[c] = c2;
+        let mut c = c2;
+        largo[c] += 1;
+        while siguiente[c] != usize::MAX {
+            c = siguiente[c];
+            largo[c] += 1;
+        }
+    }
+    let mut cuantos = [0usize; 258];
+    for l in largo.iter().filter(|l| **l > 0) {
+        cuantos[*l] += 1;
+    }
+    // Lo que pasa de 16 bits se acorta: de a dos códigos de un largo, uno sube al largo anterior y el otro
+    // cuelga de uno más corto.
+    for l in (17..cuantos.len()).rev() {
+        while cuantos[l] > 0 {
+            let mut j = l - 2;
+            while cuantos[j] == 0 {
+                j -= 1;
+            }
+            cuantos[l] -= 2;
+            cuantos[l - 1] += 1;
+            cuantos[j + 1] += 2;
+            cuantos[j] -= 1;
+        }
+    }
+    // Sin el código del símbolo de más (el más largo).
+    let mut l = 16;
+    while cuantos[l] == 0 {
+        l -= 1;
+    }
+    cuantos[l] -= 1;
+    let mut largos = [0u8; 16];
+    for (k, n) in largos.iter_mut().enumerate() {
+        *n = cuantos[k + 1] as u8;
+    }
+    // Los símbolos, del código más corto al más largo: por el largo que tenían antes de acortar y, con el
+    // mismo, el más frecuente primero (así, al acortar, el código corto le toca al que más aparece).
+    let mut usados: Vec<u8> = (0..256).filter(|s| largo[*s] > 0).map(|s| s as u8).collect();
+    usados.sort_by_key(|s| (largo[usize::from(*s)], std::cmp::Reverse(frecuencias[usize::from(*s)]), *s));
+    (largos, usados)
+}
+
+/// Con qué tablas de Huffman se codifica.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Huffman {
+    /// Hechas para la imagen (lo que manda la app).
+    Optimas,
+    /// Las de ejemplo del anexo K.3 (las de antes de 6.4: para comparar).
+    #[cfg_attr(not(test), allow(dead_code))]
+    Ejemplo,
+}
+
+/// Una tabla de Huffman: cuántos códigos de cada largo y los símbolos.
+type Tabla = ([u8; 16], Vec<u8>);
+
+/// Las del anexo K.3 de una clase (0 = luz, 1 = color): (DC, AC).
+fn tablas_de_ejemplo(clase: usize) -> (Tabla, Tabla) {
+    if clase == 0 {
+        ((DC_LARGOS, DC_SIMBOLOS.to_vec()), (AC_LARGOS, AC_SIMBOLOS.to_vec()))
+    } else {
+        ((DC_LARGOS_COLOR, DC_SIMBOLOS.to_vec()), (AC_LARGOS_COLOR, AC_SIMBOLOS_COLOR.to_vec()))
+    }
+}
+
+/// Los bloques ya cuantizados, en el orden del scan: una tabla DC y una AC por clase (`clase_de[comp]`;
+/// 0 = luz, 1 = color). Con `Huffman::Optimas` cuenta los símbolos y arma las tablas para ellos. Escribe
+/// la cabeza y codifica.
+fn escribir(w: usize, h: usize, cuantizacion: &[(u8, &[u8; 64])], componentes: &[(u8, u8, u8)], clase_de: &[usize], bloques: &[Cuantizado], huffman_de: Huffman) -> Vec<u8> {
+    let clases = clase_de.iter().max().map_or(1, |c| c + 1);
+    let tablas: Vec<(Tabla, Tabla)> = match huffman_de {
+        Huffman::Ejemplo => (0..clases).map(tablas_de_ejemplo).collect(),
+        Huffman::Optimas => {
+            let mut frec = vec![([0u32; 256], [0u32; 256]); clases];
+            let mut anterior = vec![0i32; componentes.len()];
+            for b in bloques {
+                let f = &mut frec[clase_de[b.comp]];
+                simbolos(&b.coef, &mut anterior[b.comp], |ac, simbolo, _, _| if ac { f.1[usize::from(simbolo)] += 1 } else { f.0[usize::from(simbolo)] += 1 });
+            }
+            frec.iter().map(|(dc, ac)| (tabla_optima(dc), tabla_optima(ac))).collect()
+        }
+    };
+    let mut huffman = vec![];
+    for (c, (dc, ac)) in tablas.iter().enumerate() {
+        huffman.push((c as u8, &dc.0, &dc.1[..]));
+        huffman.push((0x10 | c as u8, &ac.0, &ac.1[..]));
+    }
+    let scan: Vec<(u8, u8)> = componentes.iter().zip(clase_de).map(|((id, _, _), c)| (*id, (*c as u8) << 4 | *c as u8)).collect();
+    let salida = cabeza(w, h, cuantizacion, componentes, &huffman, &scan);
+    let codigos_de: Vec<_> = tablas.iter().map(|(dc, ac)| (codigos(&dc.0, &dc.1), codigos(&ac.0, &ac.1))).collect();
+    let mut bits = Bits { salida, acumulado: 0, cuantos: 0 };
+    let mut anterior = vec![0i32; componentes.len()];
+    for b in bloques {
+        let (dc, ac) = &codigos_de[clase_de[b.comp]];
+        simbolos(&b.coef, &mut anterior[b.comp], |es_ac, simbolo, valor, largo| {
+            let (codigo, n) = if es_ac { ac[usize::from(simbolo)] } else { dc[usize::from(simbolo)] };
+            bits.poner(codigo, n);
+            bits.poner(valor, largo);
+        });
+    }
+    cerrar(bits)
 }
 
 /// SOI, las tablas de cuantización (`(id, tabla)`), el SOF0 con sus componentes (`(id, muestreo, tabla)`),
@@ -259,21 +390,23 @@ fn cerrar(mut bits: Bits) -> Vec<u8> {
 /// Un JPEG de línea base en grises de `luz` (un byte por píxel, filas de arriba abajo; lo que falte es
 /// blanco) con esas medidas y esa calidad (1 a 100).
 pub fn codificar(luz: &[u8], ancho: u16, alto: u16, calidad: u8) -> Vec<u8> {
+    codificar_con(luz, ancho, alto, calidad, Huffman::Optimas)
+}
+
+fn codificar_con(luz: &[u8], ancho: u16, alto: u16, calidad: u8, huffman: Huffman) -> Vec<u8> {
     let (w, h) = (usize::from(ancho.max(1)), usize::from(alto.max(1)));
     let q = tabla(calidad);
-    let salida = cabeza(w, h, &[(0, &q)], &[(1, 0x11, 0)], &[(0x00, &DC_LARGOS, &DC_SIMBOLOS), (0x10, &AC_LARGOS, &AC_SIMBOLOS)], &[(1, 0x00)]);
-    let mut luz_c = Componente { q, dc: codigos(&DC_LARGOS, &DC_SIMBOLOS), ac: codigos(&AC_LARGOS, &AC_SIMBOLOS), anterior: 0 };
     let cos = cosenos();
-    let mut bits = Bits { salida, acumulado: 0, cuantos: 0 };
     // Los bordes se repiten hasta completar el bloque.
     let pixel = |x: usize, y: usize| f32::from(*luz.get(y.min(h - 1) * w + x.min(w - 1)).unwrap_or(&255)) - 128.0;
+    let mut bloques = Vec::with_capacity(w.div_ceil(8) * h.div_ceil(8));
     for by in (0..h).step_by(8) {
         for bx in (0..w).step_by(8) {
             let valores: [[f32; 8]; 8] = std::array::from_fn(|y| std::array::from_fn(|x| pixel(bx + x, by + y)));
-            bloque(&mut bits, &mut luz_c, &valores, &cos);
+            bloques.push(Cuantizado { comp: 0, coef: cuantizar(&q, &valores, &cos) });
         }
     }
-    cerrar(bits)
+    escribir(w, h, &[(0, &q)], &[(1, 0x11, 0)], &[0], &bloques, huffman)
 }
 
 /// RGB a YCbCr (JFIF), cada uno ya menos 128: lo que entra en la DCT.
@@ -289,21 +422,12 @@ fn ycbcr(r: f32, g: f32, b: f32) -> [f32; 3] {
 /// es blanco) con esas medidas y esa calidad (1 a 100): YCbCr 4:2:0, la luz con las tablas de
 /// luminancia y el color con las de crominancia.
 pub fn codificar_color(rgb: &[u8], ancho: u16, alto: u16, calidad: u8) -> Vec<u8> {
+    codificar_color_con(rgb, ancho, alto, calidad, Huffman::Optimas)
+}
+
+fn codificar_color_con(rgb: &[u8], ancho: u16, alto: u16, calidad: u8, huffman: Huffman) -> Vec<u8> {
     let (w, h) = (usize::from(ancho.max(1)), usize::from(alto.max(1)));
     let (ql, qc) = (tabla(calidad), tabla_de(&CUANTIZACION_COLOR, calidad));
-    let salida = cabeza(
-        w,
-        h,
-        &[(0, &ql), (1, &qc)],
-        &[(1, 0x22, 0), (2, 0x11, 1), (3, 0x11, 1)],
-        &[
-            (0x00, &DC_LARGOS, &DC_SIMBOLOS),
-            (0x10, &AC_LARGOS, &AC_SIMBOLOS),
-            (0x01, &DC_LARGOS_COLOR, &DC_SIMBOLOS),
-            (0x11, &AC_LARGOS_COLOR, &AC_SIMBOLOS_COLOR),
-        ],
-        &[(1, 0x00), (2, 0x11), (3, 0x11)],
-    );
     // Los tres planos a resolución completa (los bordes se repiten al leerlos).
     let (mut luz, mut azul, mut rojo) = (Vec::with_capacity(w * h), Vec::with_capacity(w * h), Vec::with_capacity(w * h));
     for i in 0..w * h {
@@ -315,35 +439,28 @@ pub fn codificar_color(rgb: &[u8], ancho: u16, alto: u16, calidad: u8) -> Vec<u8
     }
     let planos = [luz, azul, rojo];
     let muestra = |plano: &[f32], x: usize, y: usize| plano[y.min(h - 1) * w + x.min(w - 1)];
-    let (dc_l, ac_l) = (codigos(&DC_LARGOS, &DC_SIMBOLOS), codigos(&AC_LARGOS, &AC_SIMBOLOS));
-    let (dc_c, ac_c) = (codigos(&DC_LARGOS_COLOR, &DC_SIMBOLOS), codigos(&AC_LARGOS_COLOR, &AC_SIMBOLOS_COLOR));
-    let mut comp = [
-        Componente { q: ql, dc: dc_l, ac: ac_l, anterior: 0 },
-        Componente { q: qc, dc: dc_c, ac: ac_c, anterior: 0 },
-        Componente { q: qc, dc: dc_c, ac: ac_c, anterior: 0 },
-    ];
     let cos = cosenos();
-    let mut bits = Bits { salida, acumulado: 0, cuantos: 0 };
+    let mut bloques = Vec::with_capacity(w.div_ceil(16) * h.div_ceil(16) * 6);
     for my in (0..h).step_by(16) {
         for mx in (0..w).step_by(16) {
             // Cuatro bloques de luz, de izquierda a derecha y de arriba abajo.
             for (dx, dy) in [(0, 0), (8, 0), (0, 8), (8, 8)] {
                 let valores = std::array::from_fn(|y| std::array::from_fn(|x| muestra(&planos[0], mx + dx + x, my + dy + y)));
-                bloque(&mut bits, &mut comp[0], &valores, &cos);
+                bloques.push(Cuantizado { comp: 0, coef: cuantizar(&ql, &valores, &cos) });
             }
             // Un bloque de cada color: el promedio de cada 2 × 2.
-            for k in 1..3 {
+            for (k, plano) in planos.iter().enumerate().skip(1) {
                 let valores = std::array::from_fn(|y| {
                     std::array::from_fn(|x| {
                         let (px, py) = (mx + 2 * x, my + 2 * y);
-                        (muestra(&planos[k], px, py) + muestra(&planos[k], px + 1, py) + muestra(&planos[k], px, py + 1) + muestra(&planos[k], px + 1, py + 1)) / 4.0
+                        (muestra(plano, px, py) + muestra(plano, px + 1, py) + muestra(plano, px, py + 1) + muestra(plano, px + 1, py + 1)) / 4.0
                     })
                 });
-                bloque(&mut bits, &mut comp[k], &valores, &cos);
+                bloques.push(Cuantizado { comp: k, coef: cuantizar(&qc, &valores, &cos) });
             }
         }
     }
-    cerrar(bits)
+    escribir(w, h, &[(0, &ql), (1, &qc)], &[(1, 0x22, 0), (2, 0x11, 1), (3, 0x11, 1)], &[0, 1, 1], &bloques, huffman)
 }
 
 /// Los píxeles (grises, un byte cada uno, filas de arriba abajo) de un JPEG que llegó y dice medir
@@ -446,6 +563,69 @@ pub(crate) mod pruebas {
     }
 
     #[test]
+    fn tablas_optimas() {
+        // Códigos canónicos válidos (sin prefijos repetidos ni el de solo unos), de 1 a 16 bits, para
+        // frecuencias de todo tipo: un solo símbolo, dos, todos, muy desparejas (que pedirían más de 16 bits).
+        let mut fib = [0u32; 256];
+        let (mut a, mut b) = (1u32, 1u32);
+        for f in fib.iter_mut().take(40) {
+            *f = a;
+            (a, b) = (b, a.saturating_add(b));
+        }
+        let casos: Vec<[u32; 256]> = vec![
+            std::array::from_fn(|i| u32::from(i == 0)),
+            std::array::from_fn(|i| u32::from(i < 2) * 5),
+            std::array::from_fn(|i| 1 + (i as u32 * 37) % 101),
+            fib,
+        ];
+        for frec in casos {
+            let (largos, usados) = tabla_optima(&frec);
+            let mut esperados: Vec<u8> = (0..256).filter(|s| frec[*s] > 0).map(|s| s as u8).collect();
+            let mut tiene = usados.clone();
+            tiene.sort();
+            esperados.sort();
+            assert_eq!(tiene, esperados);
+            assert_eq!(largos.iter().map(|n| usize::from(*n)).sum::<usize>(), usados.len());
+            let t = codigos(&largos, &usados);
+            let codigos_usados: Vec<(u16, u8)> = usados.iter().map(|s| t[usize::from(*s)]).collect();
+            for (i, x) in codigos_usados.iter().enumerate() {
+                assert!((1..=16).contains(&x.1) && u32::from(x.0) != (1u32 << x.1) - 1, "{x:?}");
+                for y in &codigos_usados[i + 1..] {
+                    let (corto, largo) = if x.1 <= y.1 { (x, y) } else { (y, x) };
+                    assert_ne!(largo.0 >> (largo.1 - corto.1), corto.0, "{x:?} {y:?}");
+                }
+            }
+            // Lo más frecuente nunca lleva un código más largo que lo menos frecuente.
+            for (i, s) in usados.iter().enumerate() {
+                for r in &usados[i + 1..] {
+                    assert!(frec[usize::from(*s)] >= frec[usize::from(*r)] || t[usize::from(*s)].1 == t[usize::from(*r)].1);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn con_tablas_optimas_es_mas_chico() {
+        // La misma imagen con las tablas de ejemplo y con las hechas para ella: se ve igual, y ocupa menos.
+        let (ancho, alto) = (640u16, 480u16);
+        let (luz, rgb) = (textura(ancho, alto), foto_color(ancho, alto));
+        for calidad in [40u8, 75, 96] {
+            let (antes, ahora) = (codificar_con(&luz, ancho, alto, calidad, Huffman::Ejemplo), codificar(&luz, ancho, alto, calidad));
+            assert_eq!(decodificar(&antes, ancho, alto), decodificar(&ahora, ancho, alto), "q{calidad}");
+            assert!(ahora.len() * 100 <= antes.len() * 97, "gris q{calidad}: {} → {}", antes.len(), ahora.len());
+            let (antes, ahora) = (codificar_color_con(&rgb, ancho, alto, calidad, Huffman::Ejemplo), codificar_color(&rgb, ancho, alto, calidad));
+            assert_eq!(decodificar_color(&antes, ancho, alto), decodificar_color(&ahora, ancho, alto), "q{calidad}");
+            assert!(ahora.len() * 100 <= antes.len() * 97, "color q{calidad}: {} → {}", antes.len(), ahora.len());
+        }
+        // Y una imagen chica o lisa nunca sale más grande.
+        for (w, h) in [(1u16, 1u16), (8, 8), (17, 9)] {
+            assert!(codificar(&textura(w, h), w, h, 80).len() <= codificar_con(&textura(w, h), w, h, 80, Huffman::Ejemplo).len());
+        }
+        let liso = vec![200u8; 64 * 64 * 3];
+        assert!(codificar_color(&liso, 64, 64, 80).len() <= codificar_color_con(&liso, 64, 64, 80, Huffman::Ejemplo).len());
+    }
+
+    #[test]
     fn ida_y_vuelta() {
         for (ancho, alto) in [(1, 1), (7, 9), (8, 8), (100, 61), (640, 480)] {
             let luz = textura(ancho, alto);
@@ -456,10 +636,11 @@ pub(crate) mod pruebas {
                 assert_eq!(&jpeg[jpeg.len() - 2..], &[0xff, 0xd9]);
                 let vuelta = decodificar(&jpeg, ancho, alto).unwrap_or_else(|| panic!("{ancho}×{alto} q{calidad}"));
                 assert_eq!(vuelta.len(), usize::from(ancho) * usize::from(alto));
-                // Más calidad, más parecida y más grande.
+                // Más calidad, más parecida y más grande (en una de pocos píxeles manda la cabeza, con sus
+                // tablas hechas para ella: ahí no se mide el largo).
                 let d = diferencia(&luz, &vuelta);
                 assert!(d < f64::from(110 - calidad) / 3.0, "{ancho}×{alto} q{calidad}: {d}");
-                assert!(jpeg.len() <= antes, "{ancho}×{alto} q{calidad}");
+                assert!(jpeg.len() <= antes || ancho < 16, "{ancho}×{alto} q{calidad}");
                 antes = jpeg.len();
             }
         }
@@ -578,7 +759,7 @@ pub(crate) mod pruebas {
                     _ => 27.0,
                 };
                 assert!(d > piso, "{ancho}×{alto} q{calidad}: {d:.1} dB");
-                assert!(jpeg.len() <= antes, "{ancho}×{alto} q{calidad}");
+                assert!(jpeg.len() <= antes || ancho < 16 || alto < 16, "{ancho}×{alto} q{calidad}");
                 antes = jpeg.len();
                 // En grises no abre: tiene tres componentes.
                 assert_eq!(decodificar(&jpeg, ancho, alto), None);

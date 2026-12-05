@@ -925,6 +925,13 @@ impl SalaLocal {
         self.directo.is_some() && self.recorrido.es_directo()
     }
 
+    /// S4: ¿lo próximo que se selle acá lleva tu llave X25519? Hasta que la cadena la muestre en el tramo
+    /// vivo; nunca quien creó la sala (no la anuncia), ni en un canal o una charla de a dos (no cambian la
+    /// clave).
+    pub fn lleva_llave(&self) -> bool {
+        !self.recorrido.soy_admin() && !self.recorrido.es_canal() && self.vivo().is_some_and(|t| self.anunciada != Some(t.n))
+    }
+
     /// La otra wallet de una charla de a dos (`None` en una sala o un canal).
     pub fn con_quien(&self) -> Option<[u8; 20]> {
         self.directo.as_ref().filter(|_| self.es_directo()).map(|d| d.otro)
@@ -3373,10 +3380,9 @@ impl Modelo {
             return self.sellar_trozo(envio, k, adjunto);
         }
         let s = self.sala(envio.id).ok_or(SIN_SALA)?;
-        let n_vivo = s.vivo().ok_or(SIN_SALA)?.n;
-        // S4: la llave va hasta que la cadena la muestre en este tramo. El admin no la anuncia, y en un
-        // canal o en una charla de a dos no sirve (no cambian la clave).
-        let con_llave = !s.recorrido.soy_admin() && !s.recorrido.es_canal() && s.anunciada != Some(n_vivo);
+        s.vivo().ok_or(SIN_SALA)?;
+        // S4 (`SalaLocal::lleva_llave`).
+        let con_llave = s.lleva_llave();
         let cuerpo = match &envio.carga {
             Carga::Texto(texto) => Cuerpo::Texto(texto.clone()),
             Carga::Audio { codec, ds } => {
@@ -3424,7 +3430,7 @@ impl Modelo {
         use phunes_nucleo::sala5::Parte;
         let s = self.sala(envio.id).ok_or(SIN_SALA)?;
         let n_vivo = s.vivo().ok_or(SIN_SALA)?.n;
-        let con_llave = k == 0 && !s.recorrido.soy_admin() && !s.recorrido.es_canal() && s.anunciada != Some(n_vivo);
+        let con_llave = k == 0 && s.lleva_llave();
         let e = s.historial.iter().rev().find(|e| e.local == Some(envio.local)).ok_or("message is gone")?;
         let (Some(p), Some(que)) = (&e.partes, e.adjunto()) else { return Err("message is gone".into()) };
         let gone = if e.clase == Clase::Audio { "voice note is gone: record again" } else { "image is gone: pick it again" };
@@ -4962,9 +4968,10 @@ mod pruebas {
         let envio = bea.preparar_envio(b, Carga::Texto(largo.clone()), None).unwrap();
         assert_eq!(bea.ver(b).unwrap().historial.last().unwrap().texto, largo);
         let d = bea.sellar_envio(&envio, None, T0).unwrap();
-        // Un marco solo (con la llave: bea todavía no la anunció), con el relleno de siempre.
-        assert_eq!(d.datos.len(), 48 + phunes_nucleo::sala5::largo_relleno(1 + 32 + 1 + 3 + 12_000));
-        assert!(d.datos.len() < 12_000 + 500);
+        // Un marco solo (con la llave: bea todavía no la anunció), comprimido: menos de la mitad de lo que
+        // mediría tal cual, y lo que dice `largo_de_texto`.
+        assert!(d.datos.len() * 2 < 48 + phunes_nucleo::sala5::largo_relleno(1 + 32 + 1 + 3 + 12_000), "{}", d.datos.len());
+        assert_eq!(d.datos.len(), phunes_nucleo::sala5::largo_de_texto(&largo, true, false));
         let paso = pasada(&mut ana, a, 120, T0, &[], &[carta(&d, 111, 0)]);
         assert_eq!(paso.nuevos, [Nuevo { de: dir(1), clase: Clase::Texto, texto: Some(largo.clone()) }]);
         let e = ana.ver(a).unwrap().historial.last().unwrap().clone();
