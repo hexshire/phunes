@@ -22,7 +22,7 @@ pub use crate::envio::{Reenvio, audio_pendiente, imagen_pendiente, reintentar};
 pub use crate::vigia::despertar;
 
 /// La versión de la app (la del paquete para macOS la toma de acá: `app/instalar.sh`).
-pub const VERSION_APP: &str = "6.4.0";
+pub const VERSION_APP: &str = "6.4.1";
 
 const SIN_SALA: &str = "room is gone";
 const SIN_WALLET: &str = "wallet is gone";
@@ -313,7 +313,7 @@ pub async fn crear(nombre: &str, chain_id: u64, wallet: &Eleccion, canal: bool) 
     Ok(id)
 }
 
-/// Charla de a dos nueva en esa cadena (desde 6.2): entre una wallet de la lista (o una nueva) y `otro`,
+/// Charla de a dos nueva en esa cadena (desde 6.3): entre una wallet de la lista (o una nueva) y `otro`,
 /// una dirección (0x y 40 hex). Solo esas dos wallets la leen y escriben, y no tiene invitación: la otra
 /// persona crea la suya con tu dirección. `nombre` vacío = como agendaste a `otro`, o su dirección corta.
 /// Empieza esperando (`SalaLocal::esperando`) hasta que estén en la cadena el saludo de una de las dos y
@@ -758,7 +758,7 @@ mod pruebas {
 
     #[test]
     fn version_de_la_app() {
-        assert_eq!(VERSION_APP, "6.4.0");
+        assert_eq!(VERSION_APP, "6.4.1");
     }
 
     #[test]
@@ -1431,7 +1431,7 @@ mod pruebas {
             assert_eq!(s.vivo().unwrap().desde_bloque, 1);
             assert!(s.recorrido.invitacion().is_none());
             // La semilla de FrodoKEM es al azar: no sale de la wallet.
-            assert!(s.directo.as_ref().unwrap().semilla.is_some());
+            assert_ne!(*s.directo.as_ref().unwrap().semilla, [0u8; 32]);
             assert_eq!(m.paso_de_saludo(id), Some(PasoSaludo::Saludar));
         });
         // Sin armar no se escribe nada (ni zumbidos ni acuses); saludar sí.

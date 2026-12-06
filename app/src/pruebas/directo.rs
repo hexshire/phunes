@@ -1,4 +1,4 @@
-//! Charlas de a dos (desde 6.2; con FrodoKEM desde 6.3): se crean con la dirección de la otra wallet, sin
+//! Charlas de a dos (desde 6.3): se crean con la dirección de la otra wallet, sin
 //! invitación. Mientras no está armada no hay caja: la barra dice qué falta, da tu dirección y deja
 //! saludar. Una saluda, la otra responde, y con las dos tx en la cadena es un chat más.
 

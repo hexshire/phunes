@@ -192,7 +192,7 @@ on its own, and nothing secret is ever sent:
 - **Limits**: one 1:1 chat per pair of wallets per chain. The same wallet in several rooms or chats links
   them on chain, as always. Who sent each transaction still rests on its ECDSA signature: someone who
   could forge those live could get between two people setting up a new chat, but not read one already set
-  up. 1:1 chats made with 6.2 keep working with their ECDH-only key (their **ⓘ** says so).
+  up.
 
 ## How it works
 
@@ -268,7 +268,7 @@ bytes of the original's transaction hash; the quote comes from each reader's own
 | 8, 9  | index, part   | one message in up to 20 transactions, up to 1 MB |
 | 10    | read mark     | the first 16 bytes of a message's transaction hash: "read up to here" |
 | 11    | authors       | control frame: a channel's new list of authors |
-| 12    | text, compressed | raw DEFLATE of a text, at most 16,000 bytes once inflated (since 6.4; earlier versions show `unsupported message`) |
+| 12    | text, compressed | raw DEFLATE of a text, at most 16,000 bytes once inflated |
 
 A 1:1 chat's hello and answer are not frames: a byte (1 or 2) and a FrodoKEM-976 public key (15,632 bytes)
 or ciphertext (15,792 bytes), in the clear.

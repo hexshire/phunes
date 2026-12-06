@@ -63,7 +63,7 @@ struct SalaR {
     /// La semilla de control, en hex: solo si la sala se creó en el dispositivo que exporta.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     semilla: Option<Zeroizing<String>>,
-    /// Una charla de a dos (desde 6.2; sin invitaciones: una versión anterior la saltea).
+    /// Una charla de a dos (desde 6.3; sin invitaciones).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     directo: Option<DirectoR>,
 }
@@ -78,8 +78,8 @@ struct DirectoR {
     /// La clave pública de la otra wallet (comprimida, en hex), si ya está.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     llave: Option<String>,
-    /// Tu semilla de FrodoKEM para esta charla, en hex (desde 6.3; sin ella, una charla de 6.2).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Tu semilla de FrodoKEM para esta charla, en hex. Sin ella la charla no se arma (se saltea).
+    #[serde(default)]
     semilla: Option<Zeroizing<String>>,
     /// El secreto de FrodoKEM, en hex, si la charla ya está armada.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -284,7 +284,7 @@ impl Modelo {
                         cadena: t.lugar.chain_id,
                         desde: t.desde_bloque,
                         llave: d.llave().map(hex::encode),
-                        semilla: d.semilla.as_ref().map(|k| Zeroizing::new(hex::encode(&k[..]))),
+                        semilla: Some(Zeroizing::new(hex::encode(&d.semilla[..]))),
                         pq: d.pq.as_ref().filter(|_| d.armada()).map(|k| Zeroizing::new(hex::encode(k))),
                     })
                 }),
@@ -456,21 +456,18 @@ impl Modelo {
         Some(Union::Nueva(id))
     }
 
-    /// Una charla de a dos del respaldo: se arma de nuevo con su wallet (`Recorrido::directo`, que
-    /// comprueba que la clave pública sea de esa dirección). Con su semilla es de 6.3: armada si trae la
-    /// clave de la otra wallet y el secreto de FrodoKEM; si no, espera desde el bloque 1 con esa semilla.
-    /// Sin semilla es de 6.2, y solo entra si trae la clave. Si ya está con esa wallet y acá espera lo
-    /// que el respaldo trae, lo recibe (con su semilla). `None` si no se pudo armar.
+    /// Una charla de a dos del respaldo: se arma de nuevo con su wallet y su semilla de FrodoKEM
+    /// (`Recorrido::directo`, que comprueba que la clave pública sea de esa dirección): armada si trae la
+    /// clave de la otra wallet y el secreto de FrodoKEM; si no, espera desde el bloque 1. Si ya está con
+    /// esa wallet y acá espera lo que el respaldo trae, lo recibe (con su semilla). `None` si no se pudo
+    /// armar.
     fn sumar_directo(&mut self, sala: &SalaR, d: &DirectoR, disponibles: &[WalletLocal], ahora: u64) -> Option<Union> {
         let direccion = cadena::parsear_dir(&sala.wallet).ok()?;
         let wallet = disponibles.iter().find(|w| w.direccion == direccion).or_else(|| self.almacen.wallet(&direccion))?.clone();
         let otro = cadena::parsear_dir(&d.con).ok()?;
+        let semilla = clave_de_hex(d.semilla.as_ref()?)?;
         let llave: Option<[u8; LARGO_LLAVE_PUBLICA]> = match &d.llave {
             Some(h) => Some(hex::decode(h.trim_start_matches("0x")).ok()?.try_into().ok()?),
-            None => None,
-        };
-        let semilla = match &d.semilla {
-            Some(h) => Some(clave_de_hex(h)?),
             None => None,
         };
         let de_frodo: Option<Zeroizing<[u8; LARGO_SECRETO_PQ]>> = match &d.pq {
@@ -478,22 +475,10 @@ impl Modelo {
             None => None,
         };
         let yo = Wallet { clave: wallet.clave.clone(), direccion };
-        // Lo que trae para su secreto: (la clave de la otra wallet, el secreto de FrodoKEM si es de 6.3).
-        let armada = match (&semilla, llave, &de_frodo) {
-            (Some(_), Some(llave), Some(de_frodo)) => Some((llave, Some(de_frodo))),
-            (None, Some(llave), _) => Some((llave, None)),
-            // Una de 6.2 sin la clave ya no se puede armar.
-            (None, None, _) => return None,
-            (Some(_), _, _) => None,
-        };
-        // Sin armar se espera como al crearla: desde el bloque 1.
+        // Armada, con lo de su secreto; si no, se espera como al crearla: desde el bloque 1.
+        let armada = llave.zip(de_frodo.clone());
         let desde = if armada.is_some() { d.desde } else { 1 };
-        let recorrido = match armada {
-            Some((llave, Some(de_frodo))) => Recorrido::directo(d.cadena, desde, &yo, &otro, Some((&llave, de_frodo))),
-            Some((llave, None)) => Recorrido::directo_v1(d.cadena, desde, &yo, &otro, &llave),
-            None => Recorrido::directo(d.cadena, desde, &yo, &otro, None),
-        }
-        .ok()?;
+        let recorrido = Recorrido::directo(d.cadena, desde, &yo, &otro, armada.as_ref().map(|(l, f)| (l, &**f))).ok()?;
         let esta = self.almacen.salas.iter().find(|s| s.recorrido.id_sala == recorrido.id_sala && s.mi_wallet == direccion).map(|s| s.id);
         if let Some(id) = esta {
             let espera = self.ver(id)?.esperando().is_some();
@@ -503,7 +488,7 @@ impl Modelo {
                     if let Some(local) = self.sala(id).and_then(|s| s.directo.as_mut()) {
                         local.semilla = semilla.clone();
                     }
-                    self.instalar_llave(id, &llave, de_frodo.map(|f| &**f), desde, ahora).then_some(Union::Actualizada(id))
+                    self.instalar_llave(id, &llave, &de_frodo, desde, ahora).then_some(Union::Actualizada(id))
                 }
                 _ => Some(Union::YaEstaba(id)),
             };
@@ -513,7 +498,7 @@ impl Modelo {
             llave: llave.map(|l| l.to_vec()),
             saludo: None,
             semilla,
-            pq: de_frodo.as_ref().filter(|_| armada.is_some()).map(|f| f.to_vec()),
+            pq: armada.as_ref().map(|(_, f)| f.to_vec()),
             inicio: None,
             respuesta: None,
             de_otro_dispositivo: false,
@@ -1511,8 +1496,8 @@ mod pruebas {
         // Con bea ya está armada (la respuesta al saludo, en el bloque 150); con ceci, todavía no.
         let llave = llave_publica(&bea.clave).unwrap();
         let de_frodo = [0x33u8; LARGO_SECRETO_PQ];
-        assert!(ana.instalar_llave(con_bea, &llave, Some(&de_frodo), 150, T0));
-        let semilla_de = |m: &Modelo, id: u64| m.ver(id).unwrap().directo.as_ref().unwrap().semilla.clone().unwrap();
+        assert!(ana.instalar_llave(con_bea, &llave, &de_frodo, 150, T0));
+        let semilla_de = |m: &Modelo, id: u64| m.ver(id).unwrap().directo.as_ref().unwrap().semilla.clone();
         assert_ne!(semilla_de(&ana, con_bea), semilla_de(&ana, con_ceci), "una semilla al azar por charla");
         let texto = ana.exportar_respaldo(T0).unwrap();
         let c = contenido(&texto);
@@ -1560,19 +1545,12 @@ mod pruebas {
         assert!(atras.ver(espera).unwrap().esperando().is_none());
         assert_eq!(atras.ver(espera).unwrap().vivo().unwrap().secreto, ana.ver(con_bea).unwrap().vivo().unwrap().secreto);
         assert_eq!(semilla_de(&atras, espera), semilla_de(&ana, con_bea));
-        // Una charla de 6.2 (sin semilla, con la clave de la otra wallet): entra como era, solo con ECDH.
+        // Sin su semilla de FrodoKEM (o con una que no es hex de 32 bytes) no se arma: se saltea, y lo demás entra.
         let mut c = contenido(&texto);
-        c.salas.retain(|s| s.nombre == "bea");
-        let d = c.salas[0].directo.as_mut().unwrap();
-        (d.semilla, d.pq) = (None, None);
-        let mut vieja = Modelo::default();
-        assert_eq!(vieja.importar_respaldo(abrir(&cerrar(&c)), T0).unwrap().nuevas, 1);
-        let s = sala_de(&vieja, "bea");
-        assert!(s.es_directo() && s.puedo_escribir() && s.directo.as_ref().unwrap().clasica());
-        assert_eq!(s.recorrido.version_directo(), Some(1));
-        assert_ne!(s.recorrido.id_sala, ana.ver(con_bea).unwrap().recorrido.id_sala);
-        // Una de 6.2 sin la clave ya no se puede armar: no entra.
-        c.salas[0].directo.as_mut().unwrap().llave = None;
+        c.salas[0].directo.as_mut().unwrap().semilla = None;
+        let hecho = Modelo::default().importar_respaldo(abrir(&cerrar(&c)), T0).unwrap();
+        assert_eq!((hecho.salteadas, hecho.nuevas), (1, c.salas.len() - 1));
+        c.salas[0].directo.as_mut().unwrap().semilla = Some(Zeroizing::new("1234".into()));
         assert_eq!(Modelo::default().importar_respaldo(abrir(&cerrar(&c)), T0).unwrap().salteadas, 1);
         // Una clave que no es de esa dirección, o una dirección que es una wallet propia: no entra.
         let mut c = contenido(&texto);

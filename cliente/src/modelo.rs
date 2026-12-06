@@ -247,23 +247,6 @@ mod hex_bytes {
     }
 }
 
-mod hex32_opcional {
-    use serde::{Deserialize, Deserializer, Serializer};
-    use zeroize::Zeroizing;
-    pub fn serialize<S: Serializer>(a: &Option<Zeroizing<[u8; 32]>>, s: S) -> Result<S::Ok, S::Error> {
-        match a {
-            Some(b) => s.serialize_some(&*Zeroizing::new(hex::encode(&b[..]))),
-            None => s.serialize_none(),
-        }
-    }
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Zeroizing<[u8; 32]>>, D::Error> {
-        let Some(texto) = Option::<Zeroizing<String>>::deserialize(d)? else { return Ok(None) };
-        let mut b = Zeroizing::new([0u8; 32]);
-        hex::decode_to_slice(texto.as_str(), &mut b[..]).map_err(serde::de::Error::custom)?;
-        Ok(Some(b))
-    }
-}
-
 mod hex_opcional {
     use serde::{Deserialize, Deserializer, Serializer, de::Error};
     pub fn serialize<S: Serializer>(a: &Option<Vec<u8>>, s: S) -> Result<S::Ok, S::Error> {
@@ -478,9 +461,6 @@ impl Intento {
 /// respuesta).
 pub const ESPERANDO_CLAVE: &str = "waiting for their key";
 
-/// Lo que dice una charla de a dos de la versión 6.2 que quedó sin armar: ya no se saluda como antes.
-pub const DIRECTO_VIEJO: &str = "made with an older version: delete it and create it again";
-
 /// El primer saludo que quedó en la cadena de una charla de a dos que espera: de quién es y su clave
 /// pública de FrodoKEM. Quien no saludó primero, responde a este.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -493,9 +473,9 @@ pub struct Inicio {
     pub indice: u64,
 }
 
-/// Una charla de a dos (`Recorrido::directo`): con qué wallet, y lo que hace falta para su secreto.
-/// Desde 6.3 son dos cosas: la clave pública de la otra wallet (de la firma de una tx suya) y el secreto
-/// de FrodoKEM, que sale del primer saludo de la cadena y de la respuesta de la otra wallet a ese saludo.
+/// Una charla de a dos (`Recorrido::directo`): con qué wallet, y lo que hace falta para su secreto: la
+/// clave pública de la otra wallet (de la firma de una tx suya) y el secreto de FrodoKEM, que sale del
+/// primer saludo de la cadena y de la respuesta de la otra wallet a ese saludo.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Directo {
     /// La otra wallet (la que escribiste al crearla).
@@ -509,9 +489,9 @@ pub struct Directo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saludo: Option<String>,
     /// Tu semilla de FrodoKEM para esta charla (`pq`): al azar, de este dispositivo y de sus respaldos; no
-    /// sale de la wallet. `None`: una charla de la versión 6.2 (solo ECDH).
-    #[serde(default, with = "hex32_opcional", skip_serializing_if = "Option::is_none")]
-    pub semilla: Option<Zeroizing<[u8; LARGO_SEMILLA_PQ]>>,
+    /// sale de la wallet.
+    #[serde(with = "hex32")]
+    pub semilla: Zeroizing<[u8; LARGO_SEMILLA_PQ]>,
     /// El secreto de FrodoKEM, cuando ya están el saludo y su respuesta: con `llave`, la charla está armada.
     #[serde(default, with = "hex_opcional", skip_serializing_if = "Option::is_none")]
     pub pq: Option<Vec<u8>>,
@@ -542,8 +522,6 @@ pub enum PasoSaludo {
     Respondiste,
     /// La charla se armó en otro dispositivo con tu wallet: acá hace falta su respaldo.
     OtroDispositivo,
-    /// Una charla de 6.2 que quedó sin armar.
-    Vieja,
 }
 
 impl Directo {
@@ -551,7 +529,7 @@ impl Directo {
     fn nueva(otro: [u8; 20]) -> R<Self> {
         let mut semilla = Zeroizing::new([0u8; LARGO_SEMILLA_PQ]);
         getrandom::getrandom(&mut semilla[..]).map_err(|_| "no system randomness")?;
-        Ok(Directo { otro, llave: None, saludo: None, semilla: Some(semilla), pq: None, inicio: None, respuesta: None, de_otro_dispositivo: false })
+        Ok(Directo { otro, llave: None, saludo: None, semilla, pq: None, inicio: None, respuesta: None, de_otro_dispositivo: false })
     }
 
     /// La clave pública de la otra wallet, si ya está (y tiene el largo de una).
@@ -564,15 +542,9 @@ impl Directo {
         Some(Zeroizing::new(self.pq.as_deref()?.try_into().ok()?))
     }
 
-    /// ¿Es de la versión 6.2 (solo ECDH, sin FrodoKEM)?
-    pub fn clasica(&self) -> bool {
-        self.semilla.is_none()
-    }
-
-    /// ¿Ya tiene todo lo de su secreto? (una de 6.2: la clave de la otra wallet; desde 6.3, además, el
-    /// secreto de FrodoKEM)
+    /// ¿Ya tiene todo lo de su secreto? (la clave de la otra wallet y el secreto de FrodoKEM)
     pub fn armada(&self) -> bool {
-        self.llave().is_some() && (self.clasica() || self.secreto_pq().is_some())
+        self.llave().is_some() && self.secreto_pq().is_some()
     }
 }
 
@@ -632,7 +604,7 @@ pub struct SalaLocal {
     /// la lectura llega a la cabeza en el último tramo (`Modelo::fin_de_restauracion`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub restaurando: bool,
-    /// Una charla de a dos (desde 6.2): con quién. `None` en una sala o un canal.
+    /// Una charla de a dos (desde 6.3): con quién. `None` en una sala o un canal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub directo: Option<Directo>,
 }
@@ -2286,25 +2258,21 @@ impl Modelo {
     }
 
     /// La charla de a dos `id` ya tiene lo de su secreto: la clave pública de la otra wallet (`llave`, que
-    /// tiene que ser suya) y, desde 6.3, el secreto de FrodoKEM (`de_frodo`; sin él, una de 6.2). Se arma
-    /// con su secreto y se lee de nuevo desde `bloque` (el de la respuesta al saludo: nada cifrado para la
-    /// charla puede ser de antes). Deja la línea `Clase::Directo`. No guarda. Devuelve si la instaló.
-    fn instalar_llave(&mut self, id: u64, llave: &[u8; LARGO_LLAVE_PUBLICA], de_frodo: Option<&[u8; LARGO_SECRETO_PQ]>, bloque: u64, hora: u64) -> bool {
+    /// tiene que ser suya) y el secreto de FrodoKEM (`de_frodo`). Se arma con su secreto y se lee de nuevo
+    /// desde `bloque` (el de la respuesta al saludo: nada cifrado para la charla puede ser de antes). Deja
+    /// la línea `Clase::Directo`. No guarda. Devuelve si la instaló.
+    fn instalar_llave(&mut self, id: u64, llave: &[u8; LARGO_LLAVE_PUBLICA], de_frodo: &[u8; LARGO_SECRETO_PQ], bloque: u64, hora: u64) -> bool {
         let Some(s) = self.sala(id) else { return false };
         let Some(otro) = s.esperando() else { return false };
         let Some(chain_id) = s.tramo().map(|t| t.lugar.chain_id) else { return false };
-        let recorrido = match de_frodo {
-            Some(de_frodo) => Recorrido::directo(chain_id, bloque, &s.yo(), &otro, Some((llave, de_frodo))),
-            None => Recorrido::directo_v1(chain_id, bloque, &s.yo(), &otro, llave),
-        };
-        let Ok(recorrido) = recorrido else { return false };
+        let Ok(recorrido) = Recorrido::directo(chain_id, bloque, &s.yo(), &otro, Some((llave, de_frodo))) else { return false };
         if recorrido.id_sala != s.recorrido.id_sala {
             return false;
         }
         s.recorrido = recorrido;
         if let Some(d) = s.directo.as_mut() {
             d.llave = Some(llave.to_vec());
-            d.pq = de_frodo.map(|f| f.to_vec());
+            d.pq = Some(de_frodo.to_vec());
             d.inicio = None;
             d.de_otro_dispositivo = false;
         }
@@ -2321,7 +2289,7 @@ impl Modelo {
         true
     }
 
-    /// Lo que una revisión trae del saludo de una charla de a dos que espera (desde 6.3): las tx de sus
+    /// Lo que una revisión trae del saludo de una charla de a dos que espera: las tx de sus
     /// dos wallets a su dirección, en el orden de la cadena. De la firma de una de la otra wallet sale su
     /// clave pública. El primer saludo que quede en la cadena es el que vale (`Directo::inicio`), y la
     /// primera respuesta de la otra parte después de él arma el secreto de FrodoKEM: quien saludó lo abre
@@ -2332,7 +2300,7 @@ impl Modelo {
         let Some(s) = self.sala(id) else { return (false, false) };
         let yo = s.mi_wallet;
         let Some(d) = s.directo.as_mut().filter(|d| !d.armada()) else { return (false, false) };
-        let Some(semilla) = d.semilla.clone() else { return (false, false) };
+        let semilla = d.semilla.clone();
         let otro = d.otro;
         let mut en_orden: Vec<&Carta> = cartas.iter().filter(|c| c.de == yo || c.de == otro).collect();
         en_orden.sort_by_key(|c| (c.bloque, c.indice));
@@ -2366,7 +2334,7 @@ impl Modelo {
                         continue;
                     };
                     let hora = if c.hora > 0 { c.hora } else { ahora };
-                    return (true, self.instalar_llave(id, &llave, Some(&de_frodo), c.bloque, hora));
+                    return (true, self.instalar_llave(id, &llave, &de_frodo, c.bloque, hora));
                 }
                 _ => {}
             }
@@ -2379,7 +2347,6 @@ impl Modelo {
         let s = self.ver(id)?;
         let d = s.directo.as_ref().filter(|d| !d.armada())?;
         Some(match &d.inicio {
-            _ if d.clasica() => PasoSaludo::Vieja,
             _ if d.de_otro_dispositivo => PasoSaludo::OtroDispositivo,
             _ if self.saludando(id) => PasoSaludo::Saliendo,
             Some(i) if i.de == d.otro && d.respuesta.is_some() => PasoSaludo::Respondiste,
@@ -2768,9 +2735,7 @@ impl Modelo {
     /// van a la vista, y de la firma de una tx de la otra wallet sale su clave).
     pub fn filtro(&self, id: u64, pedido: &Pedido) -> Filtro {
         let Some(s) = self.ver(id) else { return Filtro::Nada };
-        // Una de 6.2 que quedó sin armar ya no espera nada.
-        let espera = s.esperando().filter(|_| s.directo.as_ref().is_some_and(|d| !d.clasica()));
-        match espera {
+        match s.esperando() {
             Some(otro) if s.tramo().is_some_and(|t| t.lugar.direccion == pedido.dir) => Filtro::Par([s.mi_wallet, otro]),
             _ => self.detector(id, pedido).map_or(Filtro::Nada, Filtro::Detector),
         }
@@ -3144,9 +3109,6 @@ impl Modelo {
         if d.armada() {
             return Err("you can already write".into());
         }
-        if d.clasica() {
-            return Err(DIRECTO_VIEJO.into());
-        }
         if d.de_otro_dispositivo {
             return Err("set up on another device: restore its backup".into());
         }
@@ -3186,7 +3148,7 @@ impl Modelo {
     fn sellar_saludo(&mut self, envio: &Envio) -> R<Despacho> {
         let s = self.ver(envio.id).ok_or(SIN_SALA)?;
         let d = s.directo.as_ref().filter(|d| !d.armada()).ok_or("you can already write")?;
-        let semilla = d.semilla.as_ref().ok_or(DIRECTO_VIEJO)?;
+        let semilla = &d.semilla;
         let lugar = s.tramo().ok_or(SIN_SALA)?.lugar;
         let (datos, es_respuesta) = match d.inicio.as_ref().filter(|i| i.de == d.otro) {
             Some(i) => (phunes_nucleo::sala5::respuesta_a_saludo(semilla, &i.llave_pq).map_err(|e| e.to_string())?, true),

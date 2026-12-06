@@ -167,7 +167,6 @@ pub fn rotulo_de_llave(llave: LlaveDirecto) -> &'static str {
     match llave {
         LlaveDirecto::Espera => "waiting: one of you says hi and the other answers",
         LlaveDirecto::Hibrida => "ok · post-quantum (ECDH + FrodoKEM-976): only you two can read and write",
-        LlaveDirecto::Clasica => "ok · made with 6.2: not post-quantum (ECDH only)",
     }
 }
 
@@ -180,7 +179,6 @@ pub fn rotulo_de_espera(quien: &str, paso: PasoSaludo) -> String {
         PasoSaludo::Responder => format!("{quien} said hi. Answer to start the chat."),
         PasoSaludo::Respondiste => "You answered. Starting the chat …".into(),
         PasoSaludo::OtroDispositivo => "This chat was set up on another device with this wallet. Restore that device's backup to open it here.".into(),
-        PasoSaludo::Vieja => "Made with an older version. Delete it and create it again.".into(),
     }
 }
 
@@ -192,7 +190,7 @@ pub fn boton_de_espera(paso: PasoSaludo) -> Option<(&'static str, bool)> {
         // Tu saludo todavía no se leyó de la cadena: si se perdió, se puede repetir.
         PasoSaludo::Saludaste { en_cadena: false } => Some(("say hi again", true)),
         PasoSaludo::Responder => Some(("answer · 1 tx", true)),
-        PasoSaludo::Saludaste { en_cadena: true } | PasoSaludo::Respondiste | PasoSaludo::OtroDispositivo | PasoSaludo::Vieja => None,
+        PasoSaludo::Saludaste { en_cadena: true } | PasoSaludo::Respondiste | PasoSaludo::OtroDispositivo => None,
     }
 }
 
@@ -201,10 +199,8 @@ pub fn boton_de_espera(paso: PasoSaludo) -> Option<(&'static str, bool)> {
 pub enum LlaveDirecto {
     /// Todavía no está armada.
     Espera,
-    /// ECDH y FrodoKEM (desde 6.3).
+    /// Armada: ECDH y FrodoKEM.
     Hibrida,
-    /// Solo ECDH (una charla de 6.2).
-    Clasica,
 }
 
 /// La línea que reemplaza a la caja en un canal, para quien solo lee.

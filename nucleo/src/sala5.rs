@@ -18,10 +18,9 @@
 //! - Texto: hasta `MAX_TEXTO5` bytes, con sus saltos de línea (`limpiar_texto`).
 //! - Texto comprimido (clase 12, desde 6.4): el mismo texto en DEFLATE crudo (RFC 1951), que al abrirse
 //!   tiene que dar a lo sumo `MAX_TEXTO5` bytes. `sellar` lo usa solo cuando el marco queda más chico
-//!   (un escalón de relleno menos, o más): los textos cortos siguen saliendo como TEXTO, byte por byte
-//!   igual que antes, y una versión anterior los sigue leyendo; los largos ocupan entre un tercio y la
-//!   mitad menos (y cuestan eso menos de gas). Comprimir antes de cifrar deja ver algo de cuánto se
-//!   repite el texto en el largo del marco, dentro de los mismos escalones de relleno de siempre.
+//!   (un escalón de relleno menos, o más): los textos cortos salen como TEXTO; los largos ocupan entre un
+//!   tercio y la mitad menos (y cuestan eso menos de gas). Comprimir antes de cifrar deja ver algo de
+//!   cuánto se repite el texto en el largo del marco, dentro de los mismos escalones de relleno de siempre.
 //! - Canal (desde 6.1): un tramo puede llevar autores, de 1 a `MAX_AUTORES` direcciones en orden. Solo
 //!   cuenta el contenido cuya tx manda uno de ellos (`from` lo firma la cadena); lo demás se descarta antes
 //!   de descifrar (C2b). Los autores van al final del certificado del tramo y de la invitación (cuenta (1)
@@ -29,20 +28,18 @@
 //!   los autores abre un tramo nuevo en el mismo lugar (clase 3, marco de control AUTORES = 11) con el
 //!   secreto derivado en un solo sentido, como la mudanza: los lectores lo siguen sin que nadie les mande
 //!   nada. La mudanza conserva los autores. Un canal no cambia la clave (sus lectores nunca mandaron su llave).
-//! - De a dos (desde 6.2, `Recorrido::directo`): una sala que nadie creó y que no tiene invitación, entre
+//! - De a dos (desde 6.3, `Recorrido::directo`): una sala que nadie creó y que no tiene invitación, entre
 //!   dos wallets. Su control, su id y su dirección salen de la cadena y de las dos direcciones (cualquiera
-//!   que sepa las dos llega a la dirección); su secreto, del ECDH (secp256k1) de la clave privada de una
-//!   con la clave pública de la otra: solo quien tiene una de las dos claves privadas lo arma. Es un
-//!   canal con esas dos autoras (C2b), y su control es un hash, no la clave de nadie: ningún marco de
-//!   control vale nunca, así que no se muda ni cambia de clave ni de autores. La clave pública de la
-//!   otra wallet sale de la firma de cualquier tx suya a esa dirección.
-//! - De a dos con FrodoKEM (desde 6.3; las de 6.2, `directo_v1`, siguen leyéndose): el secreto sale del
-//!   ECDH y, junto con él, de un secreto de FrodoKEM-976 (`pq`), que no es de curvas elípticas: guardar
-//!   hoy lo que está en la cadena no alcanza para leerlo el día que se rompa secp256k1. Se arma con dos
-//!   tx a la vista en la dirección de la charla: el primer SALUDO que quede en la cadena (un byte 1 y la
-//!   clave pública de FrodoKEM de quien saluda) y la primera RESPUESTA de la otra wallet después de él (un
-//!   byte 2 y lo encapsulado para esa clave). La charla empieza en el bloque de la respuesta. Lo de Frodo
-//!   de cada lado sale de una semilla al azar de cada dispositivo, nunca de la wallet.
+//!   que sepa las dos llega a la dirección). Es un canal con esas dos autoras (C2b), y su control es un
+//!   hash, no la clave de nadie: ningún marco de control vale nunca, así que no se muda ni cambia de clave
+//!   ni de autores. Su secreto sale de dos, juntos: el ECDH (secp256k1) de la clave privada de una wallet
+//!   con la clave pública de la otra (que sale de la firma de cualquier tx suya a esa dirección), y un
+//!   secreto de FrodoKEM-976 (`pq`), que no es de curvas elípticas: guardar hoy lo que está en la cadena
+//!   no alcanza para leerlo el día que se rompa secp256k1. Lo de FrodoKEM se arma con dos tx a la vista en
+//!   la dirección de la charla: el primer SALUDO que quede en la cadena (un byte 1 y la clave pública de
+//!   FrodoKEM de quien saluda) y la primera RESPUESTA de la otra wallet después de él (un byte 2 y lo
+//!   encapsulado para esa clave). La charla empieza en el bloque de la respuesta. Lo de Frodo de cada lado
+//!   sale de una semilla al azar de cada dispositivo, nunca de la wallet.
 //!
 //! ## Adjuntos en varias transacciones (desde 5.4)
 //!
@@ -731,7 +728,7 @@ fn admite_respuesta(clase: u8) -> bool {
 
 /// Lo que va en el cuerpo de un texto ya limpio (`limpiar_texto`), con `cabeza` bytes de claro antes del
 /// cuerpo (tipo, llave, respuesta, apodo y largo): TEXTO tal cual o TEXTO_Z comprimido, lo que dé el
-/// marco más chico. Si dan lo mismo, TEXTO (lo lee cualquier versión).
+/// marco más chico. Si dan lo mismo, TEXTO (no hay nada que abrir).
 fn cuerpo_de_texto(limpio: &str, cabeza: usize) -> (u8, std::borrow::Cow<'_, [u8]>) {
     let crudo = limpio.as_bytes();
     // Lo que tiene menos de un escalón de relleno no puede bajar de escalón.
@@ -1788,7 +1785,7 @@ impl Recorrido {
     }
 }
 
-// ---------- de a dos (desde 6.2; con FrodoKEM desde 6.3) ----------
+// ---------- de a dos (desde 6.3) ----------
 
 /// Bytes de una clave pública de secp256k1 comprimida (SEC1: 02 o 03 y la x).
 pub const LARGO_LLAVE_PUBLICA: usize = 33;
@@ -1807,18 +1804,16 @@ fn par_directo(a: &[u8; 20], b: &[u8; 20]) -> Result<([u8; 20], [u8; 20])> {
     Ok(if a < b { (*a, *b) } else { (*b, *a) })
 }
 
-/// La etiqueta de cada versión de las charlas de a dos: la 1 (6.2) es solo ECDH; la 2 (6.3) suma FrodoKEM.
-/// Va en el control, así que cada versión tiene su id y su dirección: no se mezclan.
-fn etiqueta_directo(version: u8) -> &'static [u8] {
-    if version == 1 { b"/directo" } else { b"/directo2" }
-}
+// Etiqueta interna de las charlas de a dos (en su control y en su secreto). Conserva el "2" de cuando
+// convivían con otra versión: cambiarla cambiaría las direcciones y los secretos de las que ya existen.
+const DIRECTO: &[u8] = b"/directo2";
 
 /// El "control" de una charla de a dos: un hash de la cadena y de las dos direcciones (en orden). No es
 /// la clave pública de nadie: nadie firma con ella, así que ningún certificado ni marco de control vale.
-fn control_directo(version: u8, chain_id: u64, menor: &[u8; 20], mayor: &[u8; 20]) -> [u8; 32] {
+fn control_directo(chain_id: u64, menor: &[u8; 20], mayor: &[u8; 20]) -> [u8; 32] {
     Sha256::new()
         .chain_update(DOM)
-        .chain_update(etiqueta_directo(version))
+        .chain_update(DIRECTO)
         .chain_update(chain_id.to_be_bytes())
         .chain_update(menor)
         .chain_update(mayor)
@@ -1832,7 +1827,7 @@ fn control_directo(version: u8, chain_id: u64, menor: &[u8; 20], mayor: &[u8; 20
 pub fn lugar_directo(chain_id: u64, a: &[u8; 20], b: &[u8; 20]) -> Result<Lugar> {
     ensure!(chain_id != 0, "invalid chain");
     let (menor, mayor) = par_directo(a, b)?;
-    let id_sala = id_de(&control_directo(2, chain_id, &menor, &mayor));
+    let id_sala = id_de(&control_directo(chain_id, &menor, &mayor));
     Ok(Lugar { chain_id, direccion: dir_sala(&id_sala, chain_id, 0) })
 }
 
@@ -1914,27 +1909,13 @@ impl Recorrido {
                 ensure!(direccion_de_llave(llave) == Some(*otro), "that key is not of that address");
                 let compartido = ecdh(&yo.clave, llave)?;
                 let los_dos = Zeroizing::new([&compartido[..], &de_frodo[..]].concat());
-                expandir(&[DOM, etiqueta_directo(2)].concat(), &los_dos[..], &[b"/secreto", &chain_id.to_be_bytes(), &menor, &mayor])
+                expandir(&[DOM, DIRECTO].concat(), &los_dos[..], &[b"/secreto", &chain_id.to_be_bytes(), &menor, &mayor])
             }
             None => al_azar()?,
         };
-        Self::directo_de(2, chain_id, desde_bloque, yo, otro, secreto)
-    }
-
-    /// Una charla de a dos de la versión 6.2 (solo el ECDH de las dos wallets, sin FrodoKEM), con la
-    /// clave pública de `otro`: para volver a armar las que ya estaban. No se crean más.
-    pub fn directo_v1(chain_id: u64, desde_bloque: u64, yo: &Wallet, otro: &[u8; 20], llave_otro: &[u8; LARGO_LLAVE_PUBLICA]) -> Result<Self> {
-        let (menor, mayor) = par_directo(&yo.direccion, otro)?;
-        ensure!(direccion_de_llave(llave_otro) == Some(*otro), "that key is not of that address");
-        let compartido = ecdh(&yo.clave, llave_otro)?;
-        let secreto = expandir(&[DOM, etiqueta_directo(1)].concat(), &compartido[..], &[b"/secreto", &chain_id.to_be_bytes(), &menor, &mayor]);
-        Self::directo_de(1, chain_id, desde_bloque, yo, otro, secreto)
-    }
-
-    fn directo_de(version: u8, chain_id: u64, desde_bloque: u64, yo: &Wallet, otro: &[u8; 20], secreto: Zeroizing<[u8; 32]>) -> Result<Self> {
         ensure!(chain_id != 0, "invalid chain");
         let (menor, mayor) = par_directo(&yo.direccion, otro)?;
-        let control_pub = control_directo(version, chain_id, &menor, &mayor);
+        let control_pub = control_directo(chain_id, &menor, &mayor);
         let id_sala = id_de(&control_pub);
         let lugar = Lugar { chain_id, direccion: dir_sala(&id_sala, chain_id, 0) };
         Ok(Recorrido {
@@ -1956,16 +1937,12 @@ impl Recorrido {
         })
     }
 
-    /// La versión de una charla de a dos: 1 (6.2, solo ECDH) o 2 (con FrodoKEM). `None` si no es una (su
-    /// control es el hash de su versión, su cadena y sus dos autoras).
-    pub fn version_directo(&self) -> Option<u8> {
-        let (chain_id, [menor, mayor]) = self.tramos.first().map(|t| (t.lugar.chain_id, t.autores.as_slice()))? else { return None };
-        [2, 1].into_iter().find(|v| iguales(&control_directo(*v, chain_id, menor, mayor), &self.control_pub))
-    }
-
-    /// ¿Es una charla de a dos?
+    /// ¿Es una charla de a dos? (su control es el hash de su cadena y de sus dos autoras)
     pub fn es_directo(&self) -> bool {
-        self.version_directo().is_some()
+        match self.tramos.first().map(|t| (t.lugar.chain_id, t.autores.as_slice())) {
+            Some((chain_id, [menor, mayor])) => iguales(&control_directo(chain_id, menor, mayor), &self.control_pub),
+            _ => false,
+        }
     }
 }
 
@@ -4705,7 +4682,7 @@ mod pruebas {
         assert_eq!(atras.tramos.len(), 1);
     }
 
-    // ---------- de a dos (desde 6.2; con FrodoKEM desde 6.3) ----------
+    // ---------- de a dos (desde 6.3) ----------
 
     const SEMILLA_ANA: [u8; 32] = [0xa1; 32];
     const SEMILLA_BETO: [u8; 32] = [0xb2; 32];
@@ -4738,7 +4715,6 @@ mod pruebas {
         autoras.sort();
         assert_eq!(de_ana.autores(), autoras);
         assert!(de_ana.es_directo() && de_beto.es_directo() && de_ana.es_canal());
-        assert_eq!((de_ana.version_directo(), de_beto.version_directo()), (Some(2), Some(2)));
         assert_eq!((de_ana.tramos[0].desde_bloque, de_beto.tramos[0].desde_bloque), (100, 250));
         // El lugar se sabe sin ninguna clave: con las dos direcciones, en cualquier orden.
         assert_eq!(lugar_directo(CADENA, &ana.direccion, &beto.direccion).unwrap(), de_ana.tramos[0].lugar);
@@ -4789,10 +4765,6 @@ mod pruebas {
         for otra in [&ana, &beto] {
             assert_ne!(directo_de(&carla, otra, 100, &frodo).tramos[0].secreto, de_ana.tramos[0].secreto);
         }
-        // El secreto de la versión 6.2 (solo ECDH) no es el de esta, ni su lugar.
-        let vieja = Recorrido::directo_v1(CADENA, 100, &ana, &beto.direccion, &llave_publica(&beto.clave).unwrap()).unwrap();
-        assert_ne!(vieja.tramos[0].secreto, de_ana.tramos[0].secreto);
-        assert_ne!(vieja.tramos[0].lugar, de_ana.tramos[0].lugar);
     }
 
     #[test]
@@ -4853,7 +4825,6 @@ mod pruebas {
         // Una sala o un canal comunes no son de a dos.
         assert!(!Recorrido::nueva(CADENA, 1).unwrap().es_directo());
         assert!(!canal_de(&[&ana, &beto]).es_directo());
-        assert_eq!(canal_de(&[&ana, &beto]).version_directo(), None);
     }
 
     #[test]
@@ -4873,7 +4844,6 @@ mod pruebas {
         assert_eq!(direccion_de_llave(&llave), Some(beto.direccion));
         let ajena = llave_publica(&wallet(9).clave).unwrap();
         assert!(Recorrido::directo(CADENA, 100, &ana, &beto.direccion, Some((&ajena, &frodo))).is_err());
-        assert!(Recorrido::directo_v1(CADENA, 100, &ana, &beto.direccion, &ajena).is_err());
         for primero in [0x00, 0x04, 0x05] {
             let mut rota = llave;
             rota[0] = primero;
@@ -4891,25 +4861,6 @@ mod pruebas {
         assert!(lugar_directo(CADENA, &ana.direccion, &ana.direccion).is_err());
         // El bloque cero se lee como 1, como en las otras salas.
         assert_eq!(Recorrido::directo(CADENA, 0, &ana, &beto.direccion, None).unwrap().tramos[0].desde_bloque, 1);
-    }
-
-    #[test]
-    fn directo_de_la_version_anterior() {
-        // Una charla de 6.2 (solo ECDH): los dos la arman igual, se leen, y sigue siendo de a dos (v1).
-        let (ana, beto) = (wallet(7), wallet(8));
-        let de_ana = Recorrido::directo_v1(CADENA, 100, &ana, &beto.direccion, &llave_publica(&beto.clave).unwrap()).unwrap();
-        let de_beto = Recorrido::directo_v1(CADENA, 250, &beto, &ana.direccion, &llave_publica(&ana.clave).unwrap()).unwrap();
-        assert_eq!((de_ana.id_sala, &de_ana.tramos[0].secreto), (de_beto.id_sala, &de_beto.tramos[0].secreto));
-        assert_eq!((de_ana.version_directo(), de_ana.es_directo()), (Some(1), true));
-        let s = de_ana.sellar(&ana, "", &texto("hola"), false, None).unwrap();
-        assert_eq!(de_beto.leer(0, &ana.direccion, &s.datos, (300, 0)), mensaje("", texto("hola")));
-        assert!(de_ana.invitacion().is_none() && !de_ana.soy_admin());
-        // El secreto de 6.2 que quedó guardado: el del HKDF del ECDH con la etiqueta de siempre.
-        let x = ecdh(&ana.clave, &llave_publica(&beto.clave).unwrap()).unwrap();
-        let mut par = [ana.direccion, beto.direccion];
-        par.sort();
-        let esperado: Zeroizing<[u8; 32]> = expandir(&[DOM, b"/directo"].concat(), &x[..], &[b"/secreto", &CADENA.to_be_bytes(), &par[0], &par[1]]);
-        assert_eq!(de_ana.tramos[0].secreto, esperado);
     }
 
     #[test]

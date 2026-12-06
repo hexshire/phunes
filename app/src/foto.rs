@@ -508,11 +508,7 @@ pub fn detalle(m: &Modelo, id: u64, cambio: Option<Cambio>) -> Option<DetalleSal
         canal: s.es_canal(),
         autores: s.recorrido.autores().iter().map(|w| (a.quien(w), *w)).collect(),
         directo: s.con_quien().map(|otro| {
-            let llave = match s.directo.as_ref() {
-                _ if s.esperando().is_some() => vista::LlaveDirecto::Espera,
-                Some(d) if d.clasica() => vista::LlaveDirecto::Clasica,
-                _ => vista::LlaveDirecto::Hibrida,
-            };
+            let llave = if s.esperando().is_some() { vista::LlaveDirecto::Espera } else { vista::LlaveDirecto::Hibrida };
             (a.quien(&otro), otro, llave)
         }),
     })
