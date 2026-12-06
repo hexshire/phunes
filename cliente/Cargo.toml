@@ -11,7 +11,7 @@ publish = false
 # El banco de pruebas (cadenas, reloj, tareas y guardado de mentira), para las pruebas de quien usa el motor.
 banco = []
 # La plataforma nativa: tokio (un solo hilo), reqwest con rustls (ring) y lo guardado en un archivo.
-nativo = ["dep:tokio", "dep:reqwest", "dep:rustls"]
+nativo = ["dep:tokio", "dep:reqwest", "dep:rustls", "dep:webpki-root-certs"]
 
 [dependencies]
 phunes-nucleo = { path = "../nucleo" }
@@ -33,3 +33,7 @@ reqwest = { version = "0.13", optional = true, default-features = false, feature
 rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "tls12", "logging"] }
 tokio = { version = "1", optional = true, features = ["rt", "time"] }
 
+[target.'cfg(target_os = "android")'.dependencies]
+# Android: las raíces de confianza de Mozilla, compiladas adentro (el verificador del sistema pide JNI y un
+# componente de Kotlin; ver `nativo`).
+webpki-root-certs = { version = "1", optional = true }

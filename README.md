@@ -16,8 +16,8 @@ Phunes is a chat app whose rooms live on an EVM chain. Each message is a transac
 the room's address, encrypted on your machine before it leaves; only people with the invite can read it.
 There is no server to trust or to take down, no sign-up, no smart contract and no external wallet: the app
 signs its own transactions and reads the chain itself, through any node. It is a native desktop app for
-macOS, Linux and Windows, written in Rust, plus an MCP server so an AI agent can take part in your rooms.
-You build both from this repository.
+macOS, Linux and Windows, written in Rust, plus an MCP server so an AI agent can take part in your rooms,
+and an [Android prototype](#android-prototype) of the same app. You build them from this repository.
 
 > [!IMPORTANT]
 > This repository, `https://github.com/hexshire/phunes`, is the only official source of Phunes. There are
@@ -588,6 +588,65 @@ notifications go to the desktop's notification service over D-Bus.
 an earlier version before it had audio and notifications; since then it has not been built or run on
 Linux, and the Linux install and runtime packages above are untested. Windows is untested.
 
+## Android (prototype)
+
+The same app, packaged as an APK that you build from this repository and sign with your own local key.
+There is no store listing and no official APK: install only one you built yourself.
+
+**Requirements** (on the computer that builds it):
+
+- Rust as in [Install](#install), plus `cargo install cargo-ndk` and the Android targets:
+  `rustup target add aarch64-linux-android x86_64-linux-android`.
+- A JDK, 17 or newer, and [Gradle](https://gradle.org/install) 9 (macOS: `brew install openjdk@17 gradle`).
+- The Android SDK with a platform, build tools and the NDK. With Android Studio, from its SDK Manager; or
+  with only the [command-line tools](https://developer.android.com/studio#command-line-tools-only)
+  (macOS: `brew install --cask android-commandlinetools`):
+
+  ```bash
+  sdkmanager --sdk_root="$HOME/Library/Android/sdk" "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
+  ```
+
+  The script looks for the SDK in `ANDROID_HOME`, else `~/Library/Android/sdk` (macOS) or `~/Android/Sdk`
+  (Linux), and uses the newest NDK in it (or `ANDROID_NDK_HOME`).
+- A phone with [USB debugging](https://developer.android.com/studio/debug/dev-options) on, connected, or
+  an emulator (`sdkmanager "emulator" "system-images;android-36;google_apis;arm64-v8a"`, then
+  `avdmanager create avd -n phunes -k "system-images;android-36;google_apis;arm64-v8a"` and
+  `emulator -avd phunes`; on an Intel or AMD computer, the `x86_64` image). Android 8.0 (API 26) or newer.
+
+**Build and install**: run [`app/android/instalar.sh`](app/android/instalar.sh). It builds the Rust app
+(release) with cargo-ndk for the connected device's ABI (arm64-v8a, or x86_64 on a PC emulator), packages
+the APK with Gradle, signs it with this computer's debug key (`~/.android/debug.keystore`, created if
+missing) and installs it with `adb install -r`. `--solo-apk` only builds it, into
+`app/android/build/outputs/apk/release/phunes-release.apk`; `PHUNES_ABIS="arm64-v8a x86_64"` builds for
+both; `ANDROID_SERIAL` picks the device when several are connected.
+
+**Updating**: `git pull` and the script again, on the same computer. An update must be signed with the same
+key: from another computer (another key) Android refuses it, and uninstalling deletes the store, so export
+a backup first (**settings**).
+
+**What changes on a phone**: below 600 points of width (a phone held upright) the room list and the room
+take the whole screen one at a time, with **←** and the back gesture to return. Text fields open the phone's
+keyboard (a password field gets one without suggestions); Enter sends. **copy** buttons use the system
+clipboard (marked sensitive); paste from the keyboard's clipboard. The store is in the app's private folder
+(`files/phunes`); Android's own cloud backup is off for it. The voice-note microphone permission is asked
+the first time you record. `adb logcat -s phunes` shows the app's log.
+
+**Limits**:
+
+- **No push notifications.** There is no server: the phone reads the chain only while Phunes is open (or in
+  the background, until Android stops it). Nothing tells you about a message while it is closed, and the
+  in-app notifications setting does nothing yet on Android.
+- **No file picker yet**: there is no **img** button, and the buttons that open or save a file (invite,
+  backup, theme, saving an image) do nothing. Use **copy invite** and paste, and the backup's **copy**.
+- **Not done yet**: system notifications, opening `.phunes` files and links from other apps, sharing to
+  Phunes, and checking every window on a small screen.
+
+**Where it has run**: the Android 16 emulator (arm64, on a Mac), not a real phone yet. Checked there: the
+password, creating rooms, the keyboard (typing, corrections, deleting, Enter and send, the password
+keyboard), copy and paste, back, turning the phone sideways, and sending and receiving text and a voice
+note with `phunes-mcp` on the computer, on a local `anvil` chain. On Base Sepolia it created a room and
+read the chain over HTTPS; sending there was not tried (it needs test gas).
+
 ## Tests
 
 ```bash
@@ -620,14 +679,15 @@ MCP server always get their own `--dir` there: your own data is never touched.
 
 ## Project layout
 
-| Path        | Crate            | What it is |
-| ----------- | ---------------- | ---------- |
-| `nucleo/`   | `phunes-nucleo`  | the protocol: rooms, segments, frames, invites |
-| `cliente/`  | `phunes-cliente` | the engine, with no screen: state, encrypted store, chain reading, sending, signing, the manual |
-| `app/`      | `phunes-app`     | the desktop app (egui), on the engine; `app/recursos/` has its logo, icons and font |
-| `mcp/`      | `phunes-mcp`     | the MCP server |
-| `pruebas/`  | `phunes-pruebas` | the end-to-end tests (`punta`) |
-| `docs/img/` |                  | the images in this README |
+| Path           | Crate            | What it is |
+| -------------- | ---------------- | ---------- |
+| `nucleo/`      | `phunes-nucleo`  | the protocol: rooms, segments, frames, invites |
+| `cliente/`     | `phunes-cliente` | the engine, with no screen: state, encrypted store, chain reading, sending, signing, the manual |
+| `app/`         | `phunes-app`     | the desktop app (egui), on the engine; `app/recursos/` has its logo, icons and font |
+| `app/android/` |                  | the Android prototype: the same app as an APK (Gradle, a little Kotlin, `instalar.sh`) |
+| `mcp/`         | `phunes-mcp`     | the MCP server |
+| `pruebas/`     | `phunes-pruebas` | the end-to-end tests (`punta`) |
+| `docs/img/`    |                  | the images in this README |
 
 Identifiers and comments in the code are in Spanish; everything the user sees is in English.
 

@@ -1,9 +1,10 @@
 //! Lo que la app usa de la máquina, detrás de rasgos para que las pruebas pongan los suyos: el micrófono,
 //! el parlante, los avisos del sistema y si el sistema pide no mover las cosas en la pantalla.
 //!
-//! Los de verdad: cpal (CoreAudio, ALSA, WASAPI), notify-rust y, en macOS, AVFoundation (el permiso del
-//! micrófono) y AppKit ("reducir movimiento"). Los de mentira (`mentira`): un micrófono que da un tono, un
-//! parlante y unos avisos que anotan lo que les llega.
+//! Los de verdad: cpal (CoreAudio, ALSA, WASAPI, AAudio), notify-rust y, en macOS, AVFoundation (el permiso
+//! del micrófono) y AppKit ("reducir movimiento"); en Android, el permiso del micrófono lo pide `android`.
+//! Los de mentira (`mentira`): un micrófono que da un tono, un parlante y unos avisos que anotan lo que les
+//! llega.
 
 use std::any::Any;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -214,6 +215,8 @@ impl Microfono for MicrofonoCpal {
         use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
         #[cfg(target_os = "macos")]
         macos::permiso_del_microfono()?;
+        #[cfg(target_os = "android")]
+        crate::android::permiso_del_microfono()?;
         let aparato = cpal::default_host().default_input_device().ok_or(FallaMic::SinMicrofono)?;
         let elegida = aparato.default_input_config().map_err(|e| falla_de(&e))?;
         let tasa = elegida.sample_rate();
@@ -235,8 +238,17 @@ impl Microfono for MicrofonoCpal {
 
 /// Los avisos de verdad (notify-rust): el Centro de notificaciones de macOS, el servicio de avisos del
 /// escritorio en Linux (D-Bus), los "toasts" de Windows. Salen desde otro hilo: nunca traban la pantalla.
+/// En Android todavía no hay: el aviso queda en el registro (falta pasarlo a `NotificationManager`).
 pub struct NotificadorSistema;
 
+#[cfg(target_os = "android")]
+impl Notificador for NotificadorSistema {
+    fn avisar(&self, n: &Notificacion) {
+        eprintln!("phunes: notification (not shown on Android yet): {}", n.titulo);
+    }
+}
+
+#[cfg(not(target_os = "android"))]
 impl Notificador for NotificadorSistema {
     fn avisar(&self, n: &Notificacion) {
         let n = n.clone();

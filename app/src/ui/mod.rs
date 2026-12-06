@@ -34,6 +34,10 @@ use crate::sonido::zumbido;
 use crate::tema::{Paleta, TemaActual, tam};
 
 pub use caja::Caja;
+#[cfg(target_os = "android")]
+pub(crate) use caja::CAJA;
+#[cfg(target_os = "android")]
+pub(crate) use principal::angosta;
 pub use ventanas::{Contacto, Modal};
 pub use visor::Visor;
 
@@ -137,6 +141,8 @@ pub(crate) struct Chat {
     pub destello: Option<(String, Instant)>,
     /// El espacio arriba de los mensajes cuando son pocos (quedan abajo, junto a la caja).
     pub relleno: f32,
+    /// En una pantalla angosta (`principal::angosta`) se ve la sala elegida; si no, la lista.
+    pub en_sala: bool,
 }
 
 /// La app.
@@ -597,6 +603,14 @@ impl eframe::App for App {
         visor::dibujar(self, ctx);
         self.dibujar_aviso(ctx);
         self.pintar_sacudida(ctx);
+        #[cfg(target_os = "android")]
+        crate::android::despues(ctx);
+    }
+
+    /// Android: el teclado, los bordes de la pantalla y "atrás" (`android::entrada`).
+    #[cfg(target_os = "android")]
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        crate::android::entrada(self, ctx, raw_input);
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {

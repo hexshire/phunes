@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- La cadena: los nodos (JSON-RPC) y los índices, por HTTPS. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Las notas de voz: se pide al grabar la primera. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
+
+    <!-- Sin respaldo automático de Android (iría a la nube de Google): el respaldo es el de la app. -->
+    <application
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:icon="@mipmap/ic_launcher"
+        android:label="Phunes">
+
+        <!-- Una sola tarea; girar o cambiar de teclado no la vuelve a crear (egui se acomoda solo). -->
+        <activity
+            android:name=".Principal"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|uiMode"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:theme="@style/Theme.AppCompat.NoActionBar"
+            android:windowSoftInputMode="adjustResize">
+            <!-- La biblioteca de Rust (libphunes_app.so) que carga GameActivity. -->
+            <meta-data android:name="android.app.lib_name" android:value="phunes_app" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

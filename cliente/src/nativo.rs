@@ -1,5 +1,5 @@
-//! La plataforma nativa del motor (el MCP y la app de escritorio): tokio en un solo hilo (las tareas van con
-//! `spawn_local`, así que todo corre dentro de un `LocalSet`), reqwest con rustls (ring, sin OpenSSL) y
+//! La plataforma nativa del motor (el MCP, la app de escritorio y la de Android): tokio en un solo hilo (las
+//! tareas van con `spawn_local`, así que todo corre dentro de un `LocalSet`), reqwest con rustls (ring, sin OpenSSL) y
 //! lo guardado en una carpeta: un archivo por llave, solo para su dueño (0600, en una carpeta 0700),
 //! escrito entero y cambiado de un golpe (`rename`).
 
@@ -21,7 +21,12 @@ impl Nativo {
     pub fn nueva(carpeta: Option<PathBuf>) -> Result<Nativo, String> {
         // rustls sin proveedor por defecto: ring, el mismo en todos lados (si ya había uno, queda ese).
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let cliente = reqwest::Client::builder().user_agent("phunes").build().map_err(|e| format!("cannot start the HTTP client: {e}"))?;
+        let constructor = reqwest::Client::builder().user_agent("phunes");
+        // En Android, el verificador del sistema (rustls-platform-verifier) pide JNI y un componente de
+        // Kotlin que se baja aparte: las raíces de Mozilla compiladas adentro alcanzan para los nodos.
+        #[cfg(target_os = "android")]
+        let constructor = constructor.tls_certs_only(webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().filter_map(|c| reqwest::Certificate::from_der(c).ok()));
+        let cliente = constructor.build().map_err(|e| format!("cannot start the HTTP client: {e}"))?;
         Ok(Nativo { cliente, carpeta })
     }
 
