@@ -323,11 +323,6 @@ fn grabacion(m: &Manejo) -> Grabacion {
     m.h.state().grabador.grabacion(sala)
 }
 
-/// El rótulo de una cadena en las listas ("Anvil (local) · 31337", "chain 424242").
-fn rotulo_cadena(orden: &Value) -> String {
-    crate::vista::rotulo_cadena(orden["cadena"].as_u64().unwrap_or(31337))
-}
-
 /// La imagen elegida como se ve en la vista previa.
 struct Previa {
     txs: usize,
@@ -370,9 +365,9 @@ fn atender(m: &mut Manejo, ctx: &Contexto, orden: &Value) -> Result<Value, Strin
             m.esperar("la ventana de sala nueva", |m| m.hay("new room"));
             m.escribir("room name", nombre);
             if orden["canal"] == true {
-                m.elegir("kind", "channel · only you can write");
+                m.tocar("channel");
             }
-            m.elegir("chain", &rotulo_cadena(orden));
+            m.elegir_cadena(orden["cadena"].as_u64().unwrap_or(31337));
             if let Some(w) = orden["wallet"].as_str() {
                 // Una de la lista (por su rótulo) o "new wallet" con ese nombre (`nombre_wallet`).
                 m.elegir("wallet", w);
@@ -401,10 +396,10 @@ fn atender(m: &mut Manejo, ctx: &Contexto, orden: &Value) -> Result<Value, Strin
             if let Some(n) = orden["nombre"].as_str() {
                 m.escribir("room name", n);
             }
-            m.elegir("kind", &format!("{} · only you and one address", crate::vista::DIRECTO));
+            m.tocar(crate::vista::DIRECTO);
             m.esperar("el campo de la dirección", |m| m.hay("their address"));
             m.escribir("their address", con);
-            m.elegir("chain", &rotulo_cadena(orden));
+            m.elegir_cadena(orden["cadena"].as_u64().unwrap_or(31337));
             if let Some(w) = orden["wallet"].as_str() {
                 let w = cadena::parsear_dir(w)?;
                 let rotulo = m.h.state().foto().wallets.iter().find(|x| x.direccion == w).map(|x| crate::vista::rotulo_de_opcion(&x.nombre, &x.direccion)).ok_or("not one of the wallets")?;

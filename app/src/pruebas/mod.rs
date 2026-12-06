@@ -4,6 +4,7 @@
 
 mod canal;
 mod directo;
+mod nueva;
 mod pantalla;
 mod readme;
 mod sonido;

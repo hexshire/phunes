@@ -127,6 +127,19 @@ impl Manejo {
         self.tocar(opcion);
     }
 
+    /// Elige la cadena en "new room": su botón (Base, Ethereum) o, si no tiene, "more chains" y la lista.
+    pub fn elegir_cadena(&mut self, cadena: u64) {
+        use crate::vista::{CADENAS_DESTACADAS, MAS_CADENAS, OTRA_CADENA, rotulo_cadena};
+        if let Some((nombre, _)) = CADENAS_DESTACADAS.iter().find(|c| c.1 == cadena) {
+            return self.tocar(nombre);
+        }
+        if !self.hay(OTRA_CADENA) {
+            self.tocar(MAS_CADENAS);
+            self.esperar("la lista de las demás cadenas", |p| p.hay(OTRA_CADENA));
+        }
+        self.elegir(OTRA_CADENA, &rotulo_cadena(cadena));
+    }
+
     pub fn tecla(&mut self, k: egui::Key) {
         self.h.key_press(k);
         self.pasos(3);
@@ -146,7 +159,7 @@ impl Manejo {
         self.tocar("+ new");
         self.esperar("la ventana de sala nueva", |p| p.hay("new room"));
         self.escribir("room name", nombre);
-        self.elegir("chain", "Anvil (local) · 31337");
+        self.elegir_cadena(31337);
         self.tocar("create");
         let titulo = format!("invite to {nombre}");
         self.esperar("la invitación", |p| p.hay(&titulo));

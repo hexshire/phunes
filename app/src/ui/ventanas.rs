@@ -49,7 +49,12 @@ pub struct Nueva {
     tipo: Tipo,
     /// En una charla de a dos: la dirección de la otra wallet.
     con: String,
+    /// La cadena elegida (una con su botón, o una de "more chains").
     cadena: u64,
+    /// En "more chains", "custom…": una cadena escrita a mano (`otra_id`) con su nodo (`otra_url`).
+    propia: bool,
+    otra_id: String,
+    otra_url: String,
     wallet: String,
     nombre_wallet: String,
     error: Option<String>,
@@ -294,6 +299,9 @@ pub(crate) fn abrir_nueva(app: &mut App) {
             tipo: Tipo::Sala,
             con: String::new(),
             cadena: MEDIOS[0].1,
+            propia: false,
+            otra_id: String::new(),
+            otra_url: String::new(),
             wallet,
             nombre_wallet: String::new(),
             error: None,
@@ -583,19 +591,19 @@ fn ventana_nueva(app: &mut App, ui: &mut Ui, v: &mut Nueva) {
         r.request_focus();
     }
     let mut crear = enter(&r, ui);
-    let clases = [
-        ("room · everyone writes".to_string(), Tipo::Sala),
-        ("channel · only you can write".to_string(), Tipo::Canal),
-        (format!("{} · only you and one address", vista::DIRECTO), Tipo::Directo),
-    ];
-    comun::elegir(ui, "kind", Some("kind"), &clases, &mut v.tipo);
+    comun::rotulo(ui, "kind");
+    comun::segmentos(ui, &[("room", Tipo::Sala), ("channel", Tipo::Canal), (vista::DIRECTO, Tipo::Directo)], &mut v.tipo);
+    let ayuda = match v.tipo {
+        Tipo::Sala => vista::AYUDA_SALA,
+        Tipo::Canal => vista::AYUDA_CANAL,
+        Tipo::Directo => vista::AYUDA_DIRECTO,
+    };
+    ui.add(egui::Label::new(egui::RichText::new(ayuda).color(comun::paleta(ui).tenue).size(tam::S)).wrap());
     if v.tipo == Tipo::Directo {
         let r = comun::campo(ui, "their address", Some(" · the wallet you write to"), &mut v.con, "0x…");
         crear |= enter(&r, ui);
-        comun::texto(ui, vista::AYUDA_DIRECTO, Tono::Tenue, tam::S);
     }
-    let opciones = opciones_de_cadena(app, Some(v.cadena));
-    comun::elegir(ui, "chain", Some("chain"), &opciones, &mut v.cadena);
+    crear |= elegir_cadena_nueva(app, ui, v);
     campo_wallet(app, ui, &mut v.wallet, &mut v.nombre_wallet);
     comun::error(ui, &v.error);
     comun::botones(ui, |ui| {
@@ -607,18 +615,78 @@ fn ventana_nueva(app: &mut App, ui: &mut Ui, v: &mut Nueva) {
     });
     if crear && v.esperando.is_none() {
         v.error = None;
-        match eleccion_de(&v.wallet, &v.nombre_wallet) {
-            Ok(wallet) if v.tipo == Tipo::Directo => {
-                let orden = Orden::CrearDirecto { nombre: v.nombre.clone(), cadena: v.cadena, wallet, con: v.con.trim().to_string() };
+        // La cadena: la elegida o, escrita a mano, con su nodo (si esta app no tiene uno para ella).
+        let cadena = match v.propia {
+            true => vista::cadena_propia(&v.otra_id, &v.otra_url, |c| app.foto.con_nodo.contains(&c)),
+            false => Ok((v.cadena, None)),
+        };
+        match cadena.and_then(|c| eleccion_de(&v.wallet, &v.nombre_wallet).map(|w| (c, w))) {
+            Ok(((cadena, nodo), wallet)) if v.tipo == Tipo::Directo => {
+                let orden = Orden::CrearDirecto { nombre: v.nombre.clone(), cadena, wallet, con: v.con.trim().to_string(), nodo };
                 v.esperando = Some(app.pedir(orden, EsperaApp::Ventana(Espera::CrearDirecto)));
             }
-            Ok(wallet) => {
-                let orden = Orden::Crear { nombre: v.nombre.clone(), cadena: v.cadena, wallet, canal: v.tipo == Tipo::Canal };
+            Ok(((cadena, nodo), wallet)) => {
+                let orden = Orden::Crear { nombre: v.nombre.clone(), cadena, wallet, canal: v.tipo == Tipo::Canal, nodo };
                 v.esperando = Some(app.pedir(orden, EsperaApp::Ventana(Espera::Crear)));
             }
             Err(e) => v.error = Some(e),
         }
     }
+}
+
+impl Nueva {
+    /// La cadena elegida: (chain id, si es una escrita a mano; ahí, el chain id escrito o 0).
+    #[cfg(test)]
+    pub fn cadena_elegida(&self) -> (u64, bool) {
+        if self.propia { (self.otra_id.trim().parse().unwrap_or(0), true) } else { (self.cadena, false) }
+    }
+}
+
+/// La cadena de "new room": un botón para Base, uno para Ethereum y "more chains", que abre la lista de
+/// las demás (las de fábrica, las de tus nodos y "custom…": un chain id y su nodo). Devuelve si se apretó
+/// Enter en un campo.
+fn elegir_cadena_nueva(app: &App, ui: &mut Ui, v: &mut Nueva) -> bool {
+    ui.add_space(4.0);
+    comun::rotulo(ui, "chain");
+    let otra = v.propia || !vista::destacada(v.cadena);
+    let demas: Vec<(String, u64)> = opciones_de_cadena(app, Some(v.cadena)).into_iter().filter(|(_, c)| !vista::destacada(*c)).collect();
+    let separacion = 6.0;
+    let ancho = ((ui.available_width() - 2.0 * separacion) / 3.0).max(60.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = separacion;
+        for (nombre, id) in vista::CADENAS_DESTACADAS {
+            let logo = if id == 1 { comun::LogoCadena::Ethereum } else { comun::LogoCadena::Base };
+            if comun::boton_cadena(ui, nombre, nombre, logo, !otra && v.cadena == id, ancho).clicked() {
+                (v.cadena, v.propia) = (id, false);
+            }
+        }
+        let texto = vista::rotulo_mas_cadenas(v.cadena, v.propia);
+        if comun::boton_cadena(ui, vista::MAS_CADENAS, &texto, comun::LogoCadena::Mas, otra, ancho).clicked() && !otra {
+            // Se abre con la primera de las demás elegida (o "custom…", si no hay otra).
+            match demas.first() {
+                Some((_, c)) => v.cadena = *c,
+                None => v.propia = true,
+            }
+        }
+    });
+    if !otra && !v.propia {
+        return false;
+    }
+    let mut opciones: Vec<(String, Option<u64>)> = demas.into_iter().map(|(t, c)| (t, Some(c))).collect();
+    opciones.push(("custom…".into(), None));
+    let mut valor = (!v.propia).then_some(v.cadena);
+    ui.add_space(4.0);
+    comun::elegir(ui, "otra-cadena", Some(vista::OTRA_CADENA), &opciones, &mut valor);
+    match valor {
+        Some(c) => (v.cadena, v.propia) = (c, false),
+        None => v.propia = true,
+    }
+    if !v.propia {
+        return false;
+    }
+    let r1 = comun::campo(ui, "chain id", None, &mut v.otra_id, "e.g. 10");
+    let r2 = comun::campo(ui, "node", Some(" · its RPC URL, if this app has none for it"), &mut v.otra_url, "https://…");
+    enter(&r1, ui) || enter(&r2, ui)
 }
 
 fn ventana_invitacion(app: &mut App, ui: &mut Ui, v: &mut Invitacion) {

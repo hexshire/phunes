@@ -77,9 +77,10 @@ pub enum Orden {
 
     // ── salas ──
     /// `canal`: solo esa wallet escribe (después se suman autores).
-    Crear { nombre: String, cadena: u64, wallet: Eleccion, canal: bool },
+    /// `nodo`: el de una cadena escrita a mano, que se guarda antes.
+    Crear { nombre: String, cadena: u64, wallet: Eleccion, canal: bool, nodo: Option<String> },
     /// Una charla de a dos con la wallet `con` (una dirección); `nombre` vacío = su nombre o su dirección.
-    CrearDirecto { nombre: String, cadena: u64, wallet: Eleccion, con: String },
+    CrearDirecto { nombre: String, cadena: u64, wallet: Eleccion, con: String, nodo: Option<String> },
     Unir { invitacion: Zeroizing<String>, nombre: String, wallet: Eleccion, nodo: String },
     Renombrar { sala: u64, nombre: String },
     Releer { sala: u64, desde: Option<u64> },
@@ -574,10 +575,18 @@ fn atender(pedido: Pedido, orden: Orden) {
             let largos = con(|m| m.ver(sala).map(|s| partes::largos(s, &que, bytes, responde))).unwrap_or_default();
             esperar(pedido, async move { Ok(Valor::Costo(costo::estimar(sala, &largos).await.and_then(|c| c.wei))) });
         }
-        Orden::Crear { nombre, cadena, wallet, canal } => esperar(pedido, async move { motor::crear(&nombre, cadena, &wallet, canal).await.map(Valor::Id) }),
-        Orden::CrearDirecto { nombre, cadena, wallet, con } => {
-            esperar(pedido, async move { motor::crear_directo(&nombre, cadena, &wallet, &con).await.map(Valor::Id) })
-        }
+        Orden::Crear { nombre, cadena, wallet, canal, nodo } => esperar(pedido, async move {
+            if let Some(url) = nodo {
+                motor::poner_nodo(cadena, &url).await?;
+            }
+            motor::crear(&nombre, cadena, &wallet, canal).await.map(Valor::Id)
+        }),
+        Orden::CrearDirecto { nombre, cadena, wallet, con, nodo } => esperar(pedido, async move {
+            if let Some(url) = nodo {
+                motor::poner_nodo(cadena, &url).await?;
+            }
+            motor::crear_directo(&nombre, cadena, &wallet, &con).await.map(Valor::Id)
+        }),
         Orden::Unir { invitacion, nombre, wallet, nodo } => esperar(pedido, async move {
             let r = motor::unir(&invitacion, &nombre, &wallet, &nodo).await;
             if let Ok(Unido::Sala(u)) = &r {
@@ -790,7 +799,7 @@ mod pruebas {
         let p = m.pedir(Orden::Entrar { contrasena: Zeroizing::new("otra contraseña".into()), primera_vez: true });
         assert_eq!(respuesta(&m, p, &mut foto).err().as_deref(), Some("already set up here"));
         // Una sala nueva (y su wallet nueva, con nombre).
-        let p = m.pedir(Orden::Crear { nombre: "uno".into(), cadena: ANVIL, wallet: Eleccion::Nueva("mía".into()), canal: false });
+        let p = m.pedir(Orden::Crear { nombre: "uno".into(), cadena: ANVIL, wallet: Eleccion::Nueva("mía".into()), canal: false, nodo: None });
         let Ok(Valor::Id(id)) = respuesta(&m, p, &mut foto) else { panic!("sin sala") };
         let f = foto.clone().unwrap();
         assert_eq!((f.sel, f.salas.len(), f.wallets.len(), f.wallets[0].nombre.as_str()), (Some(id), 1, 1, "mía"));

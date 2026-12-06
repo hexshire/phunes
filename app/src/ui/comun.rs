@@ -176,6 +176,108 @@ pub fn boton_de(ui: &mut Ui, t: &str, clase: Clase, chico: bool, habilitado: boo
     .inner
 }
 
+/// El logo de un botón de cadena: dibujado acá, sin imágenes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LogoCadena {
+    /// Un círculo azul con una raya que entra desde la izquierda.
+    Base,
+    /// El octaedro: un rombo arriba y una "v" abajo, con una cara más clara.
+    Ethereum,
+    /// Un "+": las demás cadenas.
+    Mas,
+}
+
+/// Pinta ese logo en el cuadrado `rect`. `fondo`: lo de atrás (la raya de Base es un hueco).
+pub fn pintar_logo_cadena(pintor: &egui::Painter, rect: egui::Rect, logo: LogoCadena, fondo: Color32, color: Color32) {
+    let (c, l) = (rect.center(), rect.width().min(rect.height()) / 2.0);
+    let p = |x: f32, y: f32| c + egui::vec2(x * l, y * l);
+    match logo {
+        LogoCadena::Base => {
+            pintor.circle_filled(c, l, Color32::from_rgb(0x00, 0x52, 0xff));
+            // La raya: del borde izquierdo hasta un poco pasado el medio, del color de atrás.
+            let raya = egui::Rect::from_min_max(p(-1.05, -0.13), p(0.2, 0.13));
+            pintor.rect_filled(raya, 0.0, fondo);
+        }
+        LogoCadena::Ethereum => {
+            let (claro, oscuro) = (Color32::from_rgb(0x8a, 0x9e, 0xf0), Color32::from_rgb(0x62, 0x7e, 0xea));
+            let (arriba, derecha, medio, izquierda) = (p(0.0, -1.0), p(0.62, 0.08), p(0.0, 0.42), p(-0.62, 0.08));
+            let poligono = |puntos: Vec<egui::Pos2>, color| pintor.add(egui::Shape::convex_polygon(puntos, color, egui::Stroke::NONE));
+            poligono(vec![arriba, medio, izquierda], claro);
+            poligono(vec![arriba, derecha, medio], oscuro);
+            let (izq, centro, der, abajo) = (p(-0.62, 0.22), p(0.0, 0.56), p(0.62, 0.22), p(0.0, 1.0));
+            poligono(vec![izq, centro, abajo], claro);
+            poligono(vec![centro, der, abajo], oscuro);
+        }
+        LogoCadena::Mas => {
+            let trazo = egui::Stroke::new((l * 0.22).max(1.5), color);
+            pintor.line_segment([p(-0.7, 0.0), p(0.7, 0.0)], trazo);
+            pintor.line_segment([p(0.0, -0.7), p(0.0, 0.7)], trazo);
+        }
+    }
+}
+
+/// Un botón de cadena de `ancho` px: su logo y `texto`; el elegido, con el borde de acento. `rotulo` lo
+/// nombra para la accesibilidad (y las pruebas).
+pub fn boton_cadena(ui: &mut Ui, rotulo: &str, texto: &str, logo: LogoCadena, elegido: bool, ancho: f32) -> Response {
+    let p = paleta(ui);
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(ancho, 40.0), egui::Sense::click());
+    r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, elegido, rotulo));
+    let fondo = match (elegido, r.hovered()) {
+        (true, _) => mezclar(p.elevado, p.acento, 0.14),
+        (false, true) => mezclar(p.elevado, p.texto, 0.05),
+        (false, false) => p.elevado,
+    };
+    let borde = if elegido { egui::Stroke::new(2.0, p.acento) } else { egui::Stroke::new(1.0, if r.hovered() { p.borde_fuerte } else { p.borde }) };
+    let pintor = ui.painter();
+    pintor.rect_filled(rect, p.radio_medio(), fondo);
+    pintor.rect_stroke(rect, p.radio_medio(), borde, egui::StrokeKind::Inside);
+    let lado = 20.0;
+    let color = if elegido { p.texto } else { p.apagado };
+    let maximo = (ancho - lado - 8.0 - 20.0).max(10.0);
+    let mut trabajo = egui::text::LayoutJob::single_section(texto.to_string(), egui::TextFormat::simple(egui::FontId::proportional(tam::BASE), color));
+    trabajo.wrap = egui::text::TextWrapping::truncate_at_width(maximo);
+    let galley = ui.fonts_mut(|f| f.layout_job(trabajo));
+    let total = lado + 8.0 + galley.size().x;
+    let x0 = rect.center().x - total / 2.0;
+    pintar_logo_cadena(pintor, egui::Rect::from_min_size(egui::pos2(x0, rect.center().y - lado / 2.0), egui::vec2(lado, lado)), logo, fondo, color);
+    pintor.galley(egui::pos2(x0 + lado + 8.0, rect.center().y - galley.size().y / 2.0), galley, color);
+    r.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Unas opciones como botones de igual ancho, uno al lado del otro (la elegida, con el acento). Cada una
+/// se nombra con su texto. Devuelve si cambió la elegida.
+pub fn segmentos<T: PartialEq + Copy>(ui: &mut Ui, opciones: &[(&str, T)], valor: &mut T) -> bool {
+    let p = paleta(ui);
+    let separacion = 6.0;
+    let ancho = ((ui.available_width() - separacion * (opciones.len().saturating_sub(1)) as f32) / opciones.len().max(1) as f32).max(40.0);
+    let mut cambio = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = separacion;
+        for (texto, opcion) in opciones {
+            let elegida = *valor == *opcion;
+            let (rect, r) = ui.allocate_exact_size(egui::vec2(ancho, 32.0), egui::Sense::click());
+            r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, elegida, *texto));
+            let fondo = match (elegida, r.hovered()) {
+                (true, _) => p.acento,
+                (false, true) => mezclar(p.elevado, p.texto, 0.05),
+                (false, false) => p.elevado,
+            };
+            let pintor = ui.painter();
+            pintor.rect_filled(rect, p.radio_chico(), fondo);
+            if !elegida {
+                pintor.rect_stroke(rect, p.radio_chico(), egui::Stroke::new(1.0, p.borde), egui::StrokeKind::Inside);
+            }
+            let color = if elegida { p.sobre_acento } else { p.texto };
+            pintor.text(rect.center(), egui::Align2::CENTER_CENTER, *texto, egui::FontId::proportional(tam::BASE), color);
+            if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !elegida {
+                *valor = *opcion;
+                cambio = true;
+            }
+        }
+    });
+    cambio
+}
+
 pub fn boton(ui: &mut Ui, t: &str) -> Response {
     boton_de(ui, t, Clase::Comun, false, true)
 }

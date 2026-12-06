@@ -83,8 +83,9 @@ fn canal_propio_sumar_y_sacar_autores() {
     p.tocar("+ new");
     p.esperar("la ventana de sala nueva", |p| p.hay("new room"));
     p.escribir("room name", "anuncios");
-    p.elegir("kind", "channel · only you can write");
-    p.elegir("chain", "Anvil (local) · 31337");
+    p.tocar("channel");
+    p.esperar("lo que dice un canal", |p| p.hay(crate::vista::AYUDA_CANAL));
+    p.elegir_cadena(31337);
     p.tocar("create");
     p.esperar("la invitación", |p| p.hay("invite to anuncios"));
     p.tocar("done");

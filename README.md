@@ -129,9 +129,10 @@ versions: check this repository for them, and take them only from here, never fr
 
 1. Pick a **password** (8 characters or more). It encrypts everything Phunes keeps on this device and
    cannot be recovered.
-2. **+ new**: a room name (only you see it), a chain and a wallet: `new wallet`, or one from your list
-   (**settings → wallets**: create, import from a seed phrase or private key, export to Rabby or MetaMask).
-   For a channel, set `kind` to `channel · only you can write`.
+2. **+ new**: a room name (only you see it), its kind (`room`, `channel` or `1:1`, each with a line on what
+   it is), a chain (**Base** or **Ethereum**, or **more** for the other built-in chains, your own nodes or
+   `custom…`: a chain id and its node) and a wallet: `new wallet`, or one from your list (**settings →
+   wallets**: create, import from a seed phrase or private key, export to Rabby or MetaMask).
 3. Share the invite over a channel you trust: `copy invite` (text starting with `PHUNES:`) or `save file` (a
    `.phunes` file). **Whoever has it can read the room.**
 4. Fund your wallet with a little gas on that chain (`copy wallet`; also under the room's **ⓘ**).
@@ -159,7 +160,7 @@ sender who is not an author are dropped before decrypting. An MCP agent wallet c
 
 ### 1:1 chats
 
-**+ new**, `kind` = `1:1 · only you and one address`, and the other person's wallet address in `their
+**+ new**, kind `1:1`, and the other person's wallet address in `their
 address`; they do the same with yours (`copy my address`), on the same chain. Each side builds the same chat
 on its own, and nothing secret is ever sent:
 

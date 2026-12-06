@@ -31,10 +31,10 @@ fn charla_de_a_dos_de_punta_a_punta() {
     // "+ new", tipo 1:1: la dirección de la otra wallet; sin nombre, el de su dirección.
     p.tocar("+ new");
     p.esperar("la ventana de sala nueva", |p| p.hay("new room"));
-    p.elegir("kind", &format!("{} · only you and one address", vista::DIRECTO));
+    p.tocar(vista::DIRECTO);
     p.esperar("el campo de la dirección", |p| p.hay("their address") && p.hay(vista::AYUDA_DIRECTO));
     p.escribir("their address", &cadena::checksum(&ella));
-    p.elegir("chain", "Anvil (local) · 31337");
+    p.elegir_cadena(31337);
     p.tocar("create");
     // Sin invitación: la ventana se cierra y queda elegida, esperando.
     p.esperar("la charla elegida", |p| p.h.state().modal.is_none() && p.h.state().foto().elegida.as_ref().is_some_and(|s| s.barra == Barra::Espera));

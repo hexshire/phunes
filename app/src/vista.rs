@@ -156,9 +156,46 @@ pub fn barra_de(bloqueada: bool, puede_escribir: bool, esperando: bool) -> Barra
 
 /// La marca de una charla de a dos en la lista y en el encabezado.
 pub const DIRECTO: &str = "1:1";
+/// Lo que dice "new room" de una sala.
+pub const AYUDA_SALA: &str = "Everyone with the invite reads and writes. Only you can move it or change its key.";
+/// Lo que dice "new room" de un canal.
+pub const AYUDA_CANAL: &str = "Everyone with the invite reads; only you write. You can add authors later.";
 /// Lo que dice "new room" de una charla de a dos.
 pub const AYUDA_DIRECTO: &str =
-    "No invite: only this wallet and theirs can read or write. They open a 1:1 chat with your wallet's address, on the same chain. Starting it takes two larger transactions (about 16 kB each).";
+    "Only your wallet and theirs read and write, with no invite: they create one with your address, on the same chain. Starting it takes two transactions of about 16 kB.";
+
+/// Las cadenas que tienen su botón en "new room" (nombre y chain id); las demás, en "more chains".
+pub const CADENAS_DESTACADAS: [(&str, u64); 2] = [("Base", 8453), ("Ethereum", 1)];
+/// El nombre (para la accesibilidad) del botón de las demás cadenas en "new room".
+pub const MAS_CADENAS: &str = "more chains";
+/// El nombre de la lista de las demás cadenas en "new room".
+pub const OTRA_CADENA: &str = "other chain";
+
+/// ¿Esa cadena tiene su botón en "new room"?
+pub fn destacada(cadena: u64) -> bool {
+    CADENAS_DESTACADAS.iter().any(|c| c.1 == cadena)
+}
+
+/// Lo que dice el botón de las demás cadenas: "more" si no está elegida ninguna de ellas; si no, la elegida
+/// (`propia`: una escrita a mano).
+pub fn rotulo_mas_cadenas(cadena: u64, propia: bool) -> String {
+    match (propia, destacada(cadena)) {
+        (true, _) => "custom".into(),
+        (false, true) => "more".into(),
+        (false, false) => nombre_medio(cadena),
+    }
+}
+
+/// La cadena escrita a mano en "new room" y su nodo: (chain id, URL si se escribió). `con_nodo`: ¿esta
+/// app ya tiene un nodo para ella? (sin uno, la URL hace falta).
+pub fn cadena_propia(id: &str, url: &str, con_nodo: impl Fn(u64) -> bool) -> Result<(u64, Option<String>), String> {
+    let cadena = id.trim().parse::<u64>().ok().filter(|c| *c != 0).ok_or("chain id must be a number")?;
+    let url = url.trim();
+    if url.is_empty() && !con_nodo(cadena) {
+        return Err(format!("paste a node URL for chain {cadena}"));
+    }
+    Ok((cadena, (!url.is_empty()).then(|| url.to_string())))
+}
 /// Lo que dice la ventana de una charla de a dos en lugar de quién puede cambiarla.
 pub const DIRECTO_FIJO: &str = "1:1: nobody can move it, change its key or add anyone.";
 

@@ -23,7 +23,8 @@ To fund a wallet, copy its address (`copy wallet` in the invite dialog, or `copy
 ### Create a room
 
 - Press `+ new`.
-- Type a room name (only you see it), pick a chain and a wallet. For a channel, set `kind` to `channel · only you can write`; for a chat with one person, `1:1 · only you and one address` (see 1:1 chats).
+- Type a room name (only you see it) and pick its kind: `room`, `channel` (only you write) or `1:1` (see 1:1 chats).
+- Pick a chain: `Base`, `Ethereum`, or `more` for the others (`custom…` takes a chain id and its node). Then a wallet.
 - Press `create`. The invite dialog opens.
 
 ### Invite people
@@ -123,7 +124,7 @@ A channel has no `new key` and no `remove` for readers: readers never sent their
 
 A 1:1 chat is between your wallet and one other address, and only those two wallets can read or write it. It has no invite: you need the other person's wallet address, and they need yours.
 
-- Press `+ new`, set `kind` to `1:1 · only you and one address` and paste their address in `their address`. Pick the chain and your wallet. The name is optional: empty uses their name or their address.
+- Press `+ new`, pick `1:1` and paste their address in `their address`. Pick the chain and your wallet. The name is optional: empty uses their name or their address.
 - The other person does the same with your wallet's address, on the same chain (`copy my address` in the chat).
 - Until it is set up, the message box says `Waiting for …`. One of you presses `say hi · 1 tx`, then the other presses `answer · 1 tx`, in any order of opening. Each is a larger transaction (about 16 kB), once per chat.
 - Then it is a chat like any other, with replies, read marks and nudges, and the line `… is here · only you two can read this chat`.
