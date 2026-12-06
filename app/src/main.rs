@@ -1,5 +1,6 @@
 //! Phunes: la app de escritorio. `phunes [--dir <carpeta>] [<invitación.phunes>]`.
 
+#[cfg(not(target_os = "android"))]
 use std::io::IsTerminal;
 use std::path::PathBuf;
 
@@ -69,6 +70,8 @@ fn main() {
 /// Sin poder abrir lo guardado: abierta desde el Finder o el menú (sin terminal que lo muestre), el error
 /// también en un cuadro.
 fn salir_con_aviso(error: &str) -> ! {
+    // En Android este binario no corre (la APK entra por `android::android_main`), pero compila.
+    #[cfg(not(target_os = "android"))]
     if !std::io::stderr().is_terminal() && puede_mostrar_cuadros() {
         rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title("Phunes").set_description(error).set_buttons(rfd::MessageButtons::Ok).show();
     }
@@ -82,7 +85,7 @@ fn puede_mostrar_cuadros() -> bool {
     objc2_foundation::NSBundle::mainBundle().bundleIdentifier().is_some()
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "android")))]
 fn puede_mostrar_cuadros() -> bool {
     true
 }

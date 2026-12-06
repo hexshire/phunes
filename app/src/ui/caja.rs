@@ -26,7 +26,7 @@ use crate::tema::{con_opacidad, tam};
 use crate::vista::{self, Barra};
 
 /// La caja tiene este id (para saber si tiene el foco antes de dibujarla).
-const CAJA: &str = "caja";
+pub(crate) const CAJA: &str = "caja";
 /// Lo que se espera desde la última tecla hasta preguntar lo que cuesta un texto largo.
 const PAUSA_COSTO: Duration = Duration::from_millis(250);
 
@@ -383,6 +383,10 @@ fn fila(app: &mut App, ui: &mut Ui, sala: &SalaVista) {
     let mic = mic_de(&grabacion);
     let con_imagen = app.elegida.as_ref().is_some_and(|e| e.sala == sala.id);
     let (img, img_habilitado, voz, nudge) = botones_de(hay_img(app.elegida.as_ref(), sala.id), con_imagen, mic);
+    // En Android todavía no hay cómo elegir una imagen (no hay selector de archivos).
+    let img = img && !cfg!(target_os = "android");
+    // En una pantalla angosta, la cuenta y lo que cuesta solo con un texto largo (cuando cuesta más).
+    let angosta = super::principal::angosta(ui.ctx());
     // En un canal no hay zumbidos.
     let nudge = nudge && sala.cabecera.autores.is_none();
     // Enter (sin Shift) manda; los atajos ponen marcas. Se miran antes de que la caja los tome.
@@ -435,7 +439,7 @@ fn fila(app: &mut App, ui: &mut Ui, sala: &SalaVista) {
         if img && comun::boton_de(ui, "img", Clase::Comun, true, img_habilitado).on_hover_text("image").clicked() {
             elegir_img = true;
         }
-        if mic != Mic::Grabando {
+        if mic != Mic::Grabando && (!angosta || bytes > costo::DESDE) {
             vista_costo(ui, Costo { wei, ..Costo::UNA }, sala.saldo);
             let cuenta = if pasado { p.peligro } else { p.tenue };
             ui.label(RichText::new(format!("{bytes}/{MAX_TEXTO5}")).color(cuenta).size(tam::S));

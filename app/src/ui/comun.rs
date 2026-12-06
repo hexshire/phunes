@@ -308,14 +308,20 @@ pub fn campo(ui: &mut Ui, rotulo_: &str, extra: Option<&str>, valor: &mut String
 /// Una caja de texto de una línea (o de contraseña), del ancho disponible.
 pub fn entrada(ui: &mut Ui, valor: &mut String, pista: &str, contrasena: bool) -> Response {
     let p = paleta(ui);
-    ui.add(
+    let r = ui.add(
         egui::TextEdit::singleline(valor)
             .hint_text(RichText::new(pista).color(p.tenue))
             .password(contrasena)
             .desired_width(f32::INFINITY)
             .margin(egui::Margin::symmetric(10, 7))
             .font(egui::FontId::proportional(tam::BASE)),
-    )
+    );
+    // El teclado de Android, de contraseña: sin sugerencias y sin aprender lo que se escribe.
+    #[cfg(target_os = "android")]
+    if contrasena {
+        crate::android::es_contrasena(ui.ctx(), r.id);
+    }
+    r
 }
 
 /// Una caja de texto de varias líneas, con su rótulo arriba.

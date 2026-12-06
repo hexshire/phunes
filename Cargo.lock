@@ -185,6 +185,7 @@ dependencies = [
  "ndk-context",
  "ndk-sys",
  "num_enum",
+ "simd_cesu8",
  "thiserror 2.0.21",
 ]
 
@@ -3324,12 +3325,15 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 name = "phunes-app"
 version = "0.1.0"
 dependencies = [
+ "android-activity",
  "block2 0.6.2",
  "chrono",
  "cpal",
  "eframe",
  "egui_kittest",
  "image",
+ "jni",
+ "libc",
  "notify-rust",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -3363,6 +3367,7 @@ dependencies = [
  "sha2 0.10.9",
  "sha3 0.10.9",
  "tokio",
+ "webpki-root-certs",
  "zeroize",
  "zune-jpeg",
 ]

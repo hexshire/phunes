@@ -17,6 +17,7 @@ pub enum Filtro {
 }
 
 impl Filtro {
+    #[cfg_attr(target_os = "android", allow(dead_code))]
     fn nombre_y_extensiones(self) -> (&'static str, &'static [&'static str]) {
         match self {
             Filtro::Imagen => ("image", &["png", "jpg", "jpeg", "gif", "webp", "bmp"]),
@@ -36,9 +37,22 @@ pub trait Elector {
     fn guardar(&mut self, nombre: &str, filtro: Filtro) -> Option<PathBuf>;
 }
 
-/// Los diálogos del sistema.
+/// Los diálogos del sistema. En Android no hay (falta el selector de archivos del sistema): nunca se elige
+/// nada, y lo que se comparte va por el portapapeles ("copy invite", "copy" del respaldo).
 pub struct Sistema;
 
+#[cfg(target_os = "android")]
+impl Elector for Sistema {
+    fn abrir(&mut self, _filtro: Filtro) -> Option<PathBuf> {
+        None
+    }
+
+    fn guardar(&mut self, _nombre: &str, _filtro: Filtro) -> Option<PathBuf> {
+        None
+    }
+}
+
+#[cfg(not(target_os = "android"))]
 impl Elector for Sistema {
     fn abrir(&mut self, filtro: Filtro) -> Option<PathBuf> {
         let (nombre, ext) = filtro.nombre_y_extensiones();

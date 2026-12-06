@@ -21,6 +21,15 @@ const DESTELLO: Duration = Duration::from_millis(1600);
 /// Lado de una miniatura en la lista (`--thumb`).
 const MINIATURA: f32 = 240.0;
 
+/// Por debajo de este ancho (puntos) la lista y la sala no entran una al lado de la otra: se ve una sola
+/// (un teléfono parado). La ventana de escritorio nunca es tan angosta (`ventana`: 760 de mínimo).
+pub(crate) const ANGOSTA: f32 = 600.0;
+
+/// ¿Se ve una sola (la lista o la sala)?
+pub(crate) fn angosta(ctx: &egui::Context) -> bool {
+    ctx.content_rect().width() < ANGOSTA
+}
+
 pub(crate) fn dibujar(app: &mut App, ctx: &egui::Context) {
     let p = app.tema.paleta;
     cambio_de_sala(app);
@@ -32,6 +41,16 @@ pub(crate) fn dibujar(app: &mut App, ctx: &egui::Context) {
             linea_abajo(ui, &p);
             cabecera(app, ui)
         });
+    if angosta(ctx) {
+        // La sala tocada, a todo lo ancho, con "←" para volver a la lista.
+        if app.chat.en_sala && app.foto.elegida.is_some() {
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(p.fondo)).show(ctx, |ui| chat(app, ui));
+        } else {
+            app.chat.en_sala = false;
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(p.superficie)).show(ctx, |ui| lista(app, ui));
+        }
+        return;
+    }
     egui::SidePanel::left("lista")
         .exact_width(300.0)
         .resizable(false)
@@ -156,6 +175,7 @@ fn lista(app: &mut App, ui: &mut Ui) {
             for s in &salas {
                 if item(ui, &p, s).clicked() {
                     elegir(app, s.id);
+                    app.chat.en_sala = true;
                 }
             }
         });
@@ -224,7 +244,8 @@ fn chat(app: &mut App, ui: &mut Ui) {
         .frame(egui::Frame::new().fill(p.superficie).inner_margin(egui::Margin::symmetric(16, 8)))
         .show_inside(ui, |ui| {
             linea_abajo(ui, &p);
-            cabecera_sala(app, ui, sala.id, &sala.cabecera)
+            let atras = angosta(ui.ctx());
+            cabecera_sala(app, ui, sala.id, &sala.cabecera, atras)
         });
     match sala.barra {
         Barra::Escribir => caja::dibujar(app, ui, &sala),
@@ -288,10 +309,14 @@ fn barra_espera(app: &mut App, ui: &mut Ui, id: u64, e: &crate::foto::Espera) {
         });
 }
 
-fn cabecera_sala(app: &mut App, ui: &mut Ui, id: u64, c: &Cabecera) {
+/// `atras`: con "←" a la izquierda, que vuelve a la lista (en una pantalla angosta).
+fn cabecera_sala(app: &mut App, ui: &mut Ui, id: u64, c: &Cabecera, atras: bool) {
     let p = app.tema.paleta;
     ui.horizontal_centered(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
+        if atras && comun::chico(ui, "←").on_hover_text("rooms").clicked() {
+            app.chat.en_sala = false;
+        }
         let ancho = (ui.available_width() * 0.5).max(80.0);
         let nombre = recortado(ui, &c.nombre, tam::L, p.texto, ancho);
         let (r, _) = ui.allocate_exact_size(nombre.size(), Sense::hover());
@@ -312,7 +337,9 @@ fn cabecera_sala(app: &mut App, ui: &mut Ui, id: u64, c: &Cabecera) {
                 ventanas::abrir_ajustes(app, Some(cadena));
             }
             let color = comun::color_de(&p, c.tono);
-            ui.label(RichText::new(format!("●{}{}", c.ancho, c.siempre)).color(color).size(tam::S));
+            // Angosta: sin la cadena ni el bloque (lo que va en una ventana ancha), solo lo que anda mal.
+            let estado = if atras { format!("●{}", c.siempre) } else { format!("●{}{}", c.ancho, c.siempre) };
+            ui.label(RichText::new(estado).color(color).size(tam::S));
         });
     });
 }

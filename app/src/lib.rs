@@ -3,8 +3,13 @@
 //!
 //! Lo guardado va en una carpeta propia (no la del MCP), en el sobre cifrado del motor; un respaldo
 //! hecho acá lo importa el MCP (`phunes-mcp import`).
+//!
+//! La misma app corre en Android (la APK de app/android): entra por `android::android_main` y lo que allá
+//! cambia está en `android`.
 
 pub mod abrir;
+#[cfg(target_os = "android")]
+mod android;
 pub mod aparatos;
 pub mod archivos;
 pub mod avisos;
@@ -20,6 +25,7 @@ pub mod manejo;
 #[cfg(feature = "conductor")]
 pub mod conductor;
 pub mod tema;
+pub mod teclado;
 pub mod texto;
 pub mod ui;
 pub mod vista;
@@ -71,7 +77,22 @@ pub fn candado(carpeta: &Path) -> Result<Candado, String> {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut opciones, 0o600);
     let archivo = opciones.open(&ruta).map_err(|e| format!("cannot open {}: {e}", ruta.display()))?;
-    match archivo.try_lock() {
+    // En Android, std no trae `try_lock`: el mismo `flock` de Linux, a mano.
+    #[cfg(target_os = "android")]
+    let intento = {
+        use std::os::fd::AsRawFd;
+        // SAFETY: un descriptor abierto, que vive lo que `archivo`.
+        match unsafe { libc::flock(archivo.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } {
+            0 => Ok(()),
+            _ => match std::io::Error::last_os_error() {
+                e if e.kind() == std::io::ErrorKind::WouldBlock => Err(std::fs::TryLockError::WouldBlock),
+                e => Err(std::fs::TryLockError::Error(e)),
+            },
+        }
+    };
+    #[cfg(not(target_os = "android"))]
+    let intento = archivo.try_lock();
+    match intento {
         Ok(()) => Ok(Candado(archivo)),
         Err(std::fs::TryLockError::WouldBlock) => Err("Phunes is already open with this folder".into()),
         Err(std::fs::TryLockError::Error(e)) => Err(format!("cannot lock {}: {e}", ruta.display())),
