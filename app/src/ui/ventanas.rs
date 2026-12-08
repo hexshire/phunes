@@ -383,7 +383,9 @@ pub(crate) fn abrir_ajustes(app: &mut App, cadena: Option<u64>) {
             tema_hecho: 0,
             error: None,
             esperando: None,
-            enfocar: true,
+            // El campo del nodo toma el foco; en una pantalla táctil (abriría el teclado), solo si se vino a
+            // agregar un nodo ("add node").
+            enfocar: !comun::TACTIL || cadena.is_some(),
         }),
     );
 }
@@ -475,7 +477,7 @@ pub(crate) fn dibujar(app: &mut App, ctx: &egui::Context) {
     let p = app.tema.paleta;
     if app.modal.is_some() {
         let es_manual = matches!(app.modal, Some(Modal::Manual(_)));
-        let ancho = (ctx.content_rect().width() - 32.0).min(if es_manual { 720.0 } else { 560.0 });
+        let ancho = (ctx.content_rect().width() - comun::COSTADOS).min(if es_manual { 720.0 } else { 560.0 });
         let alto = ctx.content_rect().height() * 0.92 - 40.0;
         let marco = egui::Frame::new()
             .fill(p.superficie)
@@ -738,7 +740,8 @@ fn ventana_invitacion(app: &mut App, ui: &mut Ui, v: &mut Invitacion) {
             ui.ctx().copy_text(texto.clone());
             v.hecho = 1;
         }
-        if comun::boton(ui, if hecho == 6 { "✓ saved" } else { "save file" }).clicked()
+        if comun::HAY_ARCHIVOS
+            && comun::boton(ui, if hecho == 6 { "✓ saved" } else { "save file" }).clicked()
             && let Some(ruta) = app.elector.guardar(&archivo.0, Filtro::Invitacion)
         {
             match archivos::guardar_secreto(&ruta, &archivo.1) {
@@ -768,6 +771,9 @@ fn ventana_unirse(app: &mut App, ui: &mut Ui, v: &mut Unirse) {
     titulo(ui, "join a room");
     let l = comun::rotulo(ui, "invite or link");
     let r = comun::entrada(ui, &mut v.invitacion, "PHUNES:…", true).labelled_by(l.id);
+    // En el teléfono, oculta pero con el portapapeles del teclado (una invitación se pega).
+    #[cfg(target_os = "android")]
+    crate::android::se_pega(ui.ctx(), r.id);
     if std::mem::take(&mut v.enfocar) {
         r.request_focus();
     }
@@ -777,7 +783,7 @@ fn ventana_unirse(app: &mut App, ui: &mut Ui, v: &mut Unirse) {
     let mut ir = enter(&r, ui);
     let mut elegir = false;
     ui.horizontal(|ui| {
-        elegir = comun::chico(ui, "choose file").on_hover_text("a .phunes file (or drop it here)").clicked();
+        elegir = comun::HAY_ARCHIVOS && comun::chico(ui, "choose file").on_hover_text("a .phunes file (or drop it here)").clicked();
         let estado = estado_de_invitacion(app, &v.invitacion);
         match estado.strip_prefix("✓ ") {
             Some(resto) => {
@@ -1186,8 +1192,8 @@ fn vista_mando(app: &mut App, ui: &mut Ui, v: &mut Sala, d: &DetalleSala) {
     comun::elegir(ui, "mudanza", Some("chain"), &opciones, &mut m.cadena);
     if m.cadena == OTRA {
         ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut m.otra_id).hint_text("chain id").desired_width(110.0).margin(egui::Margin::symmetric(10, 7)));
-            ui.add(egui::TextEdit::singleline(&mut m.otra_url).hint_text("node https://…").desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 7)));
+            ui.add(egui::TextEdit::singleline(&mut m.otra_id).hint_text("chain id").desired_width(110.0).margin(comun::margen_campo()));
+            ui.add(egui::TextEdit::singleline(&mut m.otra_url).hint_text("node https://…").desired_width(f32::INFINITY).margin(comun::margen_campo()));
         });
     }
     if (m.cadena.clone(), m.otra_id.clone()) != antes {
@@ -1264,7 +1270,9 @@ fn ventana_ajustes(app: &mut App, ui: &mut Ui, v: &mut Ajustes) {
     // Los avisos: un toque prende o apaga (van en lo guardado: un respaldo los lleva).
     let a = app.foto.avisos.clone();
     let si = |b: bool| if b { "[on]" } else { "[off]" };
-    for (rotulo, prendido, ajuste) in [("notifications", a.sistema, Ajuste::Sistema), ("message text in notifications", a.texto, Ajuste::Texto), ("notification sound", a.sonido, Ajuste::Sonido)] {
+    // Sin avisos del sistema (Android, por ahora) queda solo el sonido (el del zumbido).
+    let avisos = [("notifications", a.sistema, Ajuste::Sistema), ("message text in notifications", a.texto, Ajuste::Texto), ("notification sound", a.sonido, Ajuste::Sonido)];
+    for (rotulo, prendido, ajuste) in avisos.into_iter().filter(|(_, _, ajuste)| comun::HAY_AVISOS || matches!(ajuste, Ajuste::Sonido)) {
         let (l, v) = fila_ajuste(ui, rotulo, |ui| ui.add(egui::Label::new(RichText::new(si(prendido)).color(p.apagado)).sense(egui::Sense::click())));
         if l.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() || v.clicked() {
             app.mandar(Orden::Aviso(ajuste));
@@ -1292,7 +1300,7 @@ fn ventana_ajustes(app: &mut App, ui: &mut Ui, v: &mut Ajustes) {
             if comun::chico(ui, if v.tema_hecho == 2 { "✓ copied" } else { "copy" }).clicked() {
                 accion = 3;
             }
-            if comun::chico(ui, if v.tema_hecho == 1 { "✓ saved" } else { "export" }).clicked() {
+            if comun::HAY_ARCHIVOS && comun::chico(ui, if v.tema_hecho == 1 { "✓ saved" } else { "export" }).clicked() {
                 accion = 2;
             }
             if comun::chico(ui, "import").clicked() {
@@ -1344,7 +1352,7 @@ fn ventana_ajustes(app: &mut App, ui: &mut Ui, v: &mut Ajustes) {
             if comun::boton_de(ui, if v.respaldo == 2 { "✓ copied" } else { "copy" }, Clase::Comun, true, !nada).clicked() {
                 que = 2;
             }
-            if comun::boton_de(ui, if v.respaldo == 1 { "✓ saved" } else { "export chats" }, Clase::Comun, true, !nada).clicked() {
+            if comun::HAY_ARCHIVOS && comun::boton_de(ui, if v.respaldo == 1 { "✓ saved" } else { "export chats" }, Clase::Comun, true, !nada).clicked() {
                 que = 1;
             }
         }
@@ -1378,12 +1386,12 @@ fn ventana_ajustes(app: &mut App, ui: &mut Ui, v: &mut Ajustes) {
     }
     let mut agregar = false;
     ui.horizontal(|ui| {
-        let r1 = ui.add(egui::TextEdit::singleline(&mut v.cadena).hint_text("chain id").desired_width(110.0).margin(egui::Margin::symmetric(10, 7)));
+        let r1 = ui.add(egui::TextEdit::singleline(&mut v.cadena).hint_text("chain id").desired_width(110.0).margin(comun::margen_campo()));
         if std::mem::take(&mut v.enfocar) {
             r1.request_focus();
         }
         let disponible = ui.available_width() - 64.0;
-        let r2 = ui.add(egui::TextEdit::singleline(&mut v.url).hint_text("https://…").desired_width(disponible).margin(egui::Margin::symmetric(10, 7)));
+        let r2 = ui.add(egui::TextEdit::singleline(&mut v.url).hint_text("https://…").desired_width(disponible).margin(comun::margen_campo()));
         // Un código `PHUNES-NODE:` pegado en cualquiera de los dos campos llena los dos.
         for t in [v.cadena.clone(), v.url.clone()] {
             if let Some((c, u)) = nodo::leer_codigo(&t) {
@@ -1411,7 +1419,8 @@ fn ventana_ajustes(app: &mut App, ui: &mut Ui, v: &mut Ajustes) {
 
 fn ventana_tema(app: &mut App, ui: &mut Ui, v: &mut ImportarTema) {
     titulo(ui, "import theme");
-    if comun::chico(ui, "choose file").clicked()
+    if comun::HAY_ARCHIVOS
+        && comun::chico(ui, "choose file").clicked()
         && let Some(ruta) = app.elector.abrir(Filtro::Tema)
     {
         v.error = None;
@@ -1420,7 +1429,7 @@ fn ventana_tema(app: &mut App, ui: &mut Ui, v: &mut ImportarTema) {
             Err(e) => v.error = Some(if e == "file too large" { "theme too large".into() } else { e }),
         }
     }
-    if comun::area(ui, None, &mut v.texto, "or paste it", 6).changed() {
+    if comun::area(ui, None, &mut v.texto, if comun::HAY_ARCHIVOS { "or paste it" } else { "paste it" }, 6).changed() {
         v.error = None;
     }
     comun::error(ui, &v.error);
@@ -1438,7 +1447,8 @@ fn ventana_tema(app: &mut App, ui: &mut Ui, v: &mut ImportarTema) {
 
 fn ventana_importar(app: &mut App, ui: &mut Ui, v: &mut Importar) {
     titulo(ui, if v.primera { "restore backup" } else { "import chats" });
-    if comun::chico(ui, "choose file").clicked()
+    if comun::HAY_ARCHIVOS
+        && comun::chico(ui, "choose file").clicked()
         && let Some(ruta) = app.elector.abrir(Filtro::Respaldo)
     {
         v.error = None;
@@ -1451,7 +1461,7 @@ fn ventana_importar(app: &mut App, ui: &mut Ui, v: &mut Importar) {
             }
         }
     }
-    if comun::area(ui, None, &mut v.texto, "or paste it", 3).changed() {
+    if comun::area(ui, None, &mut v.texto, if comun::HAY_ARCHIVOS { "or paste it" } else { "paste it" }, 3).changed() {
         v.error = None;
     }
     let mut importar = false;
@@ -1633,7 +1643,7 @@ fn ventana_contacto(app: &mut App, ctx: &egui::Context) {
     let mut guardar = false;
     let mut cancelar = false;
     let r = egui::Modal::new(egui::Id::new("contacto")).frame(marco).backdrop_color(tema::con_opacidad(p.velo, 0.5)).show(ctx, |ui| {
-        ui.set_width((ctx.content_rect().width() - 32.0).min(440.0));
+        ui.set_width((ctx.content_rect().width() - comun::COSTADOS).min(440.0));
         let completa = cadena::checksum(&c.wallet);
         if comun::caja_codigo(ui, &completa).on_hover_text("copy").clicked() {
             app.copiar(ctx, completa.clone(), "address copied");

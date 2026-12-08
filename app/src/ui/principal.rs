@@ -100,6 +100,7 @@ fn cambio_de_sala(app: &mut App) {
     app.chat.bajar = true;
     app.chat.abajo = false;
     app.chat.filas = 0;
+    app.chat.tocado = None;
     app.caja.enfocar = true;
 }
 
@@ -439,42 +440,52 @@ fn globo(app: &mut App, ui: &mut Ui, sala: &SalaVista, b: &Burbuja) {
         _ => None,
     };
     let ancho = ancho_de_burbuja(ui, b, nota.as_ref(), ancho_max - margen).max(112.0 - margen);
+    let clave = if comun::TACTIL { clave_de(b) } else { String::new() };
+    let tocado = comun::TACTIL && app.chat.tocado.as_deref() == Some(clave.as_str());
+    // En una pantalla táctil todo el globo se toca (lo de adentro que se toca, como una nota o una cita,
+    // sigue siendo suyo: queda encima).
+    let tocable = if comun::TACTIL { egui::UiBuilder::new().sense(Sense::click()) } else { egui::UiBuilder::new() };
     let fila = ui.with_layout(disposicion, |ui| {
-        marco
-            .show(ui, |ui| {
-                ui.set_width(ancho);
-                ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    let lado = if con_foto { 6.0 } else { 0.0 };
-                    ui.horizontal(|ui| {
-                        ui.add_space(lado);
-                        encabezado(app, ui, sala.id, b, color, rotulo);
-                    });
-                    if let Some(c) = &b.cita {
+        ui.scope_builder(tocable, |ui| {
+            marco
+                .show(ui, |ui| {
+                    ui.set_width(ancho);
+                    ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        let lado = if con_foto { 6.0 } else { 0.0 };
                         ui.horizontal(|ui| {
                             ui.add_space(lado);
-                            cita(app, ui, c, color);
+                            encabezado(app, ui, sala.id, b, color, rotulo);
                         });
-                    }
-                    cuerpo(app, ui, sala, b, color);
-                    if let Marca::Fallo { error, local } = &b.marca {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.add_space(lado);
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            comun::icono(ui, comun::Icono::Fallo, tam::S, p.peligro);
-                            ui.label(RichText::new(error).color(p.peligro).size(tam::S));
-                            if let Some(local) = *local
-                                && comun::boton_de(ui, "retry", Clase::Peligro, true, true).clicked()
-                            {
-                                app.pedir(Orden::Reintentar { sala: sala.id, local }, Espera::Reintentar);
-                            }
-                        });
-                    }
-                });
-            })
-            .response
+                        if let Some(c) = &b.cita {
+                            ui.horizontal(|ui| {
+                                ui.add_space(lado);
+                                cita(app, ui, c, color);
+                            });
+                        }
+                        cuerpo(app, ui, sala, b, color);
+                        if let Marca::Fallo { error, local } = &b.marca {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.add_space(lado);
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                comun::icono(ui, comun::Icono::Fallo, tam::S, p.peligro);
+                                ui.label(RichText::new(error).color(p.peligro).size(tam::S));
+                                if let Some(local) = *local
+                                    && comun::boton_de(ui, "retry", Clase::Peligro, true, true).clicked()
+                                {
+                                    app.pedir(Orden::Reintentar { sala: sala.id, local }, Espera::Reintentar);
+                                }
+                            });
+                        }
+                    });
+                })
+                .response
+        })
     });
-    let r = fila.inner;
+    let r = fila.inner.inner;
+    if comun::TACTIL && fila.inner.response.clicked() {
+        app.chat.tocado = if tocado { None } else { Some(clave) };
+    }
     // A dónde lleva una cita, y su marca de un momento.
     if let Some(ancla) = &b.ancla {
         if app.chat.ir_a.as_ref() == Some(ancla) {
@@ -492,9 +503,13 @@ fn globo(app: &mut App, ui: &mut Ui, sala: &SalaVista, b: &Burbuja) {
             }
         }
     }
+    if tocado {
+        acciones(app, ui, sala, b, r.rect, disposicion);
+    }
     // `↩` y, en lo ajeno, `✓` a su derecha: afuera del globo, al pasar por la fila (la de los propios a la
-    // izquierda). La zona cubre el `✓` con holgura: el `↩` es un poco más ancho que `lado`.
-    if let Some(tx) = &b.responder {
+    // izquierda). La zona cubre el `✓` con holgura: el `↩` es un poco más ancho que `lado`. En una pantalla
+    // táctil no se pasa por encima: están en `acciones`.
+    if let Some(tx) = b.responder.as_ref().filter(|_| !comun::TACTIL) {
         let lado = 28.0;
         let x = if b.propia { r.rect.min.x - 8.0 - lado } else { r.rect.max.x + 8.0 };
         let boton = egui::Rect::from_min_size(egui::pos2(x, r.rect.center().y - lado / 2.0), egui::vec2(lado, lado));
@@ -524,6 +539,43 @@ fn globo(app: &mut App, ui: &mut Ui, sala: &SalaVista, b: &Burbuja) {
             }
         }
     }
+}
+
+/// Lo que identifica a un mensaje en la lista (para el tocado): su referencia en la cadena o, lo que todavía
+/// no salió, su número local.
+fn clave_de(b: &Burbuja) -> String {
+    b.ancla.clone().or_else(|| b.entrada.tx.clone()).unwrap_or_else(|| format!("local {:?} {}", b.entrada.local, b.entrada.hora))
+}
+
+/// Pantalla táctil: el mensaje tocado, marcado, y debajo (de su lado) lo que se puede hacer con él. Cada
+/// acción suelta el mensaje.
+fn acciones(app: &mut App, ui: &mut Ui, sala: &SalaVista, b: &Burbuja, globo: egui::Rect, disposicion: Layout) {
+    let p = app.tema.paleta;
+    ui.painter().rect_stroke(globo.expand(2.0), p.radio_globo(), egui::Stroke::new(2.0, con_opacidad(p.acento, 0.7)), egui::StrokeKind::Outside);
+    ui.add_space(4.0);
+    let texto = matches!(b.cuerpo, Cuerpo::Texto(_)) && !b.entrada.texto.is_empty();
+    ui.with_layout(disposicion, |ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        if let Some(tx) = &b.responder
+            && comun::chico(ui, "↩ reply").clicked()
+        {
+            app.pedir(Orden::Responder { sala: sala.id, tx: tx.clone() }, Espera::Avisar);
+            // A escribir la respuesta: la caja toma el foco (y se abre el teclado).
+            ui.memory_mut(|m| m.request_focus(egui::Id::new(super::caja::CAJA)));
+            app.chat.bajar = app.chat.al_fondo;
+            app.chat.tocado = None;
+        }
+        if let Some(tx) = &b.acusar
+            && comun::chico(ui, "✓ mark read").on_hover_text("a transaction, no message").clicked()
+        {
+            app.pedir(Orden::Acuse { sala: sala.id, tx: tx.clone() }, Espera::Avisar);
+            app.chat.tocado = None;
+        }
+        if texto && comun::chico(ui, "copy").clicked() {
+            app.copiar(ui.ctx(), b.entrada.texto.clone(), "message copied");
+            app.chat.tocado = None;
+        }
+    });
 }
 
 /// Un botón encima de la fila sin ocupar lugar en ella. `ui.put` no sirve: deja el cursor del padre al pie del

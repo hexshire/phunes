@@ -13,6 +13,9 @@ object Nativo {
     /** El texto del teclado cambió (Rust lo lee de GameActivity en el próximo cuadro). */
     @JvmStatic external fun cambioElTexto()
 
+    /** El modo oscuro del teléfono (al abrir y cada vez que cambia). */
+    @JvmStatic external fun noche(oscuro: Boolean)
+
     /** Enter ("listo", "enviar") en el teclado. */
     @JvmStatic external fun enter()
 

@@ -8,7 +8,11 @@
 //!   no sugiere ni aprende (`es_contrasena`).
 //! - Los bordes: la ventana va de borde a borde y las barras del sistema y el teclado la tapan. Kotlin
 //!   avisa cuánto y egui deja ese margen (`safe_area_insets`): lo de abajo queda arriba del teclado.
-//! - Atrás: cierra lo que esté encima (como Escape), vuelve de la sala a la lista o manda la app al fondo.
+//! - Atrás: cierra lo que esté encima (como Escape) o las acciones de un mensaje tocado, vuelve de la sala a
+//!   la lista o manda la app al fondo.
+//! - El tema: el modo oscuro del teléfono (winit no lo da) y las barras del sistema del color de lo de al lado,
+//!   con sus íconos claros u oscuros según el tema (`despues`).
+//! - Un zumbido hace vibrar el teléfono (`vibrar`).
 //! - Copiar va al portapapeles del sistema (`despues`); pegar, desde el del teclado (llega como texto).
 //! - Lo guardado va en la carpeta privada de la app (`files/phunes`).
 //! - El micrófono: el permiso se pide al grabar la primera nota (`permiso_del_microfono`).
@@ -48,8 +52,12 @@ static ATRAS: AtomicBool = AtomicBool::new(false);
 static PERMISO: Mutex<Option<mpsc::Sender<bool>>> = Mutex::new(None);
 /// Lo que ya pasó del teclado a egui.
 static TECLADO: Mutex<Teclado> = Mutex::new(Teclado { texto: String::new(), foco: None, tipo: None });
-/// Los campos de contraseña (los anota `es_contrasena`).
+/// El teclado que pide un campo que no es de texto común (lo anotan `es_contrasena` y `se_pega`).
 const CONTRASENA: &str = "android-contrasena";
+/// El modo oscuro del teléfono, como lo avisó Kotlin: 0 todavía no, 1 claro, 2 oscuro.
+static NOCHE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// Los íconos de las barras del sistema que se pidieron: 0 ninguno todavía, 1 oscuros (tema claro), 2 claros.
+static BARRAS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 fn tomar<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -98,8 +106,23 @@ fn despertar() {
 
 // ───────────── cada cuadro ─────────────
 
-/// Antes de cada cuadro (`raw_input_hook`): los bordes, atrás y el teclado.
+/// Antes de cada cuadro (`raw_input_hook`): los bordes, el modo oscuro, atrás y el teclado.
 pub(crate) fn entrada(app: &mut App, ctx: &egui::Context, raw: &mut egui::RawInput) {
+    let actividad = tomar(&ACTIVIDAD).clone();
+    // El modo oscuro del teléfono: winit no lo da en Android (el tema "system" de la app lo sigue). Lo avisa
+    // Kotlin: la configuración de android-activity no se entera si cambia con la app abierta.
+    if let Some(a) = &actividad {
+        raw.system_theme = match NOCHE.load(Ordering::Relaxed) {
+            1 => Some(egui::Theme::Light),
+            2 => Some(egui::Theme::Dark),
+            // Antes del primer aviso de Kotlin, la configuración con la que arrancó.
+            _ => match a.config().ui_mode_night() {
+                android_activity::ndk::configuration::UiModeNight::Yes => Some(egui::Theme::Dark),
+                android_activity::ndk::configuration::UiModeNight::No => Some(egui::Theme::Light),
+                _ => None,
+            },
+        };
+    }
     let ppp = raw.viewports.get(&raw.viewport_id).and_then(|v| v.native_pixels_per_point).unwrap_or(1.0) * ctx.zoom_factor();
     let borde = |i: usize| BORDES[i].load(Ordering::Relaxed).max(0) as f32 / ppp.max(0.1);
     raw.safe_area_insets = Some(egui::SafeAreaInsets(egui::epaint::MarginF32 { left: borde(0), top: borde(1), right: borde(2), bottom: borde(3) }));
@@ -112,21 +135,49 @@ pub(crate) fn entrada(app: &mut App, ctx: &egui::Context, raw: &mut egui::RawInp
     if ATRAS.swap(false, Ordering::Relaxed) {
         if app.visor.is_some() || app.modal.is_some() || app.contacto.is_some() {
             teclado::tecla(&mut raw.events, egui::Key::Escape);
+        } else if app.chat.tocado.is_some() {
+            app.chat.tocado = None;
         } else if app.foto().abierto && app.chat.en_sala && crate::ui::angosta(ctx) {
             app.chat.en_sala = false;
         } else {
             al_fondo();
         }
     }
-    let actividad = tomar(&ACTIVIDAD).clone();
     if let Some(a) = actividad {
         del_teclado(&a, ctx, raw);
     }
 }
 
 /// Después de cada cuadro: lo copiado va al portapapeles del sistema (egui-winit solo tiene uno propio en
-/// Android).
-pub(crate) fn despues(ctx: &egui::Context) {
+/// Android), las barras del sistema toman el color de lo que tienen al lado y sus íconos, el del tema.
+pub(crate) fn despues(app: &App, ctx: &egui::Context) {
+    let p = app.tema.paleta;
+    // Arriba, la barra de estado sobre la cabecera (o el fondo, en la pantalla de la contraseña); abajo, la
+    // de navegación debajo de la caja o de los botones de la lista. Fuera de los bordes no dibuja nadie más.
+    let (pantalla, adentro) = (ctx.viewport_rect(), ctx.content_rect());
+    let color = if app.foto().abierto { p.superficie } else { p.fondo };
+    // El pintor de una capa recorta a lo de adentro: acá va justo lo de afuera.
+    let mut pintor = ctx.layer_painter(egui::LayerId::background());
+    pintor.set_clip_rect(pantalla);
+    let arriba = egui::Rect::from_min_max(pantalla.min, egui::pos2(pantalla.max.x, adentro.min.y));
+    let abajo = egui::Rect::from_min_max(egui::pos2(pantalla.min.x, adentro.max.y), pantalla.max);
+    pintor.rect_filled(arriba, 0.0, color);
+    pintor.rect_filled(abajo, 0.0, color);
+    // Lo que tapa la pantalla (el velo de una ventana, el del visor) llega solo hasta los bordes: sigue en ellos.
+    // El visor tiene su cabecera arriba, del color de siempre.
+    use crate::tema::{con_opacidad, mezclar};
+    if app.visor.is_some() {
+        pintor.rect_filled(abajo, 0.0, mezclar(con_opacidad(p.fondo, 0.25), p.velo, 0.75));
+    } else {
+        for velo in [app.modal.as_ref().map(|_| p.velo), app.contacto.as_ref().map(|_| con_opacidad(p.velo, 0.5))].into_iter().flatten() {
+            pintor.rect_filled(arriba, 0.0, velo);
+            pintor.rect_filled(abajo, 0.0, velo);
+        }
+    }
+    let barras = if p.oscuro { 2 } else { 1 };
+    if BARRAS.swap(barras, Ordering::Relaxed) != barras {
+        con_actividad(|env, a| env.call_method(a, jni_str!("barrasClaras"), jni_sig!("(Z)V"), &[JValue::Bool(!p.oscuro)])?.v());
+    }
     let copiado: Vec<String> = ctx.output(|o| {
         o.commands
             .iter()
@@ -152,16 +203,24 @@ struct Teclado {
     tipo: Option<i32>,
 }
 
-/// Los tipos de teclado (`Principal.tipoDeTeclado`): texto ("listo"), la caja de la sala ("enviar") y
-/// contraseña.
+/// Los tipos de teclado (`Principal.tipoDeTeclado`): texto ("listo"), la caja de la sala ("enviar"),
+/// contraseña (sin sugerencias ni portapapeles) y un secreto que se pega, como una invitación (sin
+/// sugerencias, con el portapapeles del teclado).
 const TIPO_TEXTO: i32 = 0;
 const TIPO_CAJA: i32 = 1;
 const TIPO_CONTRASENA: i32 = 2;
+const TIPO_PEGAR: i32 = 3;
 
 /// Lo que llama la caja de una contraseña en cada cuadro: queda anotada (antes de que tenga el foco, así su
 /// teclado ya sale de contraseña).
 pub(crate) fn es_contrasena(ctx: &egui::Context, id: egui::Id) {
-    ctx.data_mut(|d| d.insert_temp(egui::Id::new(CONTRASENA).with(id), true));
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new(CONTRASENA).with(id), TIPO_CONTRASENA));
+}
+
+/// Un campo oculto donde se pega (la invitación): el teclado deja pegar del portapapeles. Se llama después de
+/// `es_contrasena` (lo reemplaza).
+pub(crate) fn se_pega(ctx: &egui::Context, id: egui::Id) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new(CONTRASENA).with(id), TIPO_PEGAR));
 }
 
 /// Lo que cambió en el texto del teclado pasa a egui (`teclado::eventos`). El teclado tiene su propio texto
@@ -179,13 +238,11 @@ fn del_teclado(actividad: &AndroidApp, ctx: &egui::Context, raw: &mut egui::RawI
         vaciar(actividad, &mut t);
         match foco {
             Some(id) => {
-                let contrasena = ctx.data(|d| d.get_temp::<bool>(egui::Id::new(CONTRASENA).with(id))).unwrap_or(false);
-                let tipo = if contrasena {
-                    TIPO_CONTRASENA
-                } else if id == egui::Id::new(crate::ui::CAJA) {
-                    TIPO_CAJA
-                } else {
-                    TIPO_TEXTO
+                let anotado = ctx.data(|d| d.get_temp::<i32>(egui::Id::new(CONTRASENA).with(id)));
+                let tipo = match anotado {
+                    Some(t) => t,
+                    None if id == egui::Id::new(crate::ui::CAJA) => TIPO_CAJA,
+                    None => TIPO_TEXTO,
                 };
                 if t.tipo != Some(tipo) {
                     t.tipo = Some(tipo);
@@ -238,6 +295,13 @@ extern "system" fn Java_io_github_hexshire_phunes_Nativo_cambioElTexto(_env: *mu
     despertar();
 }
 
+/// El modo oscuro del teléfono (al abrir y cada vez que cambia).
+#[unsafe(no_mangle)]
+extern "system" fn Java_io_github_hexshire_phunes_Nativo_noche(_env: *mut c_void, _clase: *mut c_void, oscuro: u8) {
+    NOCHE.store(if oscuro != 0 { 2 } else { 1 }, Ordering::Relaxed);
+    despertar();
+}
+
 #[unsafe(no_mangle)]
 extern "system" fn Java_io_github_hexshire_phunes_Nativo_tecladoVisible(_env: *mut c_void, _clase: *mut c_void, visible: u8) {
     if visible == 0 {
@@ -279,6 +343,11 @@ fn con_actividad<T>(f: impl FnOnce(&mut jni::Env, &JObject) -> jni::errors::Resu
         f(env, &actividad)
     });
     r.map_err(|e| eprintln!("phunes: android: {e}")).ok()
+}
+
+/// Un zumbido: el teléfono vibra.
+pub(crate) fn vibrar() {
+    con_actividad(|env, a| env.call_method(a, jni_str!("vibrar"), jni_sig!("()V"), &[])?.v());
 }
 
 /// La app al fondo (atrás sin nada más que cerrar): queda abierta, como con el botón de inicio.

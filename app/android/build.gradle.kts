@@ -12,14 +12,6 @@ val versionApp: String = Regex("""pub const VERSION_APP: &str = "([0-9.]+)";""")
     ?: error("cannot read VERSION_APP from cliente/src/motor.rs")
 val codigoVersion: Int = versionApp.split(".").map(String::toInt).let { (a, b, c) -> a * 10000 + b * 100 + c }
 
-// El ícono: el PNG de la app de escritorio (app/recursos/icono), copiado como mipmap.
-val icono = tasks.register<Copy>("icono") {
-    from("../recursos/icono/icon_256x256.png")
-    into(layout.buildDirectory.dir("icono/mipmap-xxxhdpi"))
-    rename { "ic_launcher.png" }
-}
-tasks.named("preBuild") { dependsOn(icono) }
-
 android {
     namespace = "io.github.hexshire.phunes"
     compileSdk = 36
@@ -45,7 +37,6 @@ android {
     sourceSets {
         getByName("main") {
             jniLibs.directories.add("build/rust/jniLibs")
-            res.directories.add("build/icono")
         }
     }
 

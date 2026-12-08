@@ -6,6 +6,8 @@
     <!-- Las notas de voz: se pide al grabar la primera. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <!-- Un zumbido hace vibrar el teléfono. -->
+    <uses-permission android:name="android.permission.VIBRATE" />
 
     <!-- Sin respaldo automático de Android (iría a la nube de Google): el respaldo es el de la app. -->
     <application

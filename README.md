@@ -631,27 +631,39 @@ both; `ANDROID_SERIAL` picks the device when several are connected.
 key: from another computer (another key) Android refuses it, and uninstalling deletes the store, so export
 a backup first (**settings**).
 
-**What changes on a phone**: below 600 points of width (a phone held upright) the room list and the room
-take the whole screen one at a time, with **←** and the back gesture to return. Text fields open the phone's
-keyboard (a password field gets one without suggestions); Enter sends. **copy** buttons use the system
-clipboard (marked sensitive); paste from the keyboard's clipboard. The store is in the app's private folder
-(`files/phunes`); Android's own cloud backup is off for it. The voice-note microphone permission is asked
-the first time you record. `adb logcat -s phunes` shows the app's log.
+**What changes on a phone**:
+
+- Below 600 points of width (a phone held upright) the room list and the room take the whole screen one at
+  a time, with **←** and the back gesture to return.
+- **Tap a message** for what you can do with it: **↩ reply**, **✓ mark read** (on the desktop these two
+  show when the mouse is over it) and **copy**. Back, or another tap, lets it go. Dragging over messages
+  scrolls.
+- Buttons, lists and text fields are taller, for a finger.
+- Text fields open the phone's keyboard, in incognito mode: it does not learn what you write. A password
+  field gets one without suggestions or clipboard; the invite field in **join**, one you can paste into.
+  Enter sends.
+- The **system** theme follows the phone's dark mode, and the status and navigation bars take the app's
+  colors. A nudge also makes the phone vibrate.
+- **copy** buttons use the system clipboard (marked sensitive); paste from the keyboard's clipboard.
+- The store is in the app's private folder (`files/phunes`); Android's own cloud backup is off for it. The
+  voice-note microphone permission is asked the first time you record. `adb logcat -s phunes` shows the
+  app's log.
 
 **Limits**:
 
 - **No push notifications.** There is no server: the phone reads the chain only while Phunes is open (or in
-  the background, until Android stops it). Nothing tells you about a message while it is closed, and the
-  in-app notifications setting does nothing yet on Android.
-- **No file picker yet**: there is no **img** button, and the buttons that open or save a file (invite,
-  backup, theme, saving an image) do nothing. Use **copy invite** and paste, and the backup's **copy**.
+  the background, until Android stops it). Nothing tells you about a message while it is closed, and
+  **settings** has no notification options on Android yet (only the nudge sound).
+- **No file picker yet**: no **img** button, and no buttons that open or save a file (invite, backup,
+  theme, saving an image). Use **copy invite** and paste, and the backup's **copy**.
 - **Not done yet**: system notifications, opening `.phunes` files and links from other apps, sharing to
   Phunes, and checking every window on a small screen.
 
 **Where it has run**: the Android 16 emulator (arm64, on a Mac), not a real phone yet. Checked there: the
 password, creating rooms, the keyboard (typing, corrections, deleting, Enter and send, the password
-keyboard), copy and paste, back, turning the phone sideways, and sending and receiving text and a voice
-note with `phunes-mcp` on the computer, on a local `anvil` chain. On Base Sepolia it created a room and
+keyboard, pasting an invite), copy and paste, tapping a message to reply and copy, back, dark mode,
+turning the phone sideways, and sending and receiving text and a voice note with `phunes-mcp` on the
+computer, on a local `anvil` chain. On Base Sepolia it created a room and
 read the chain over HTTPS; sending there was not tried (it needs test gas).
 
 ## Tests
