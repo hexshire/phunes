@@ -451,7 +451,7 @@ fn fila(app: &mut App, ui: &mut Ui, sala: &SalaVista) {
             .desired_rows(1)
             .desired_width(ancho)
             .return_key(egui::KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter))
-            .margin(egui::Margin::symmetric(14, 8))
+            .margin(egui::Margin::symmetric(14, if comun::TACTIL { 11 } else { 8 }))
             .background_color(p.elevado)
             .font(egui::FontId::proportional(tam::BASE));
         let salida = ui.scope(|ui| {

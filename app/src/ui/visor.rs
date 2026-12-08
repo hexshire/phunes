@@ -107,7 +107,7 @@ pub(crate) fn dibujar(app: &mut App, ctx: &egui::Context) {
                     if comun::boton_icono(ui, comun::Icono::Cerrar).on_hover_text("close").clicked() {
                         cerrar = true;
                     }
-                    if comun::boton_de(ui, "save", comun::Clase::Comun, true, completa.is_some() || app.galeria.tiene(sala, &e)).clicked() {
+                    if comun::HAY_ARCHIVOS && comun::boton_de(ui, "save", comun::Clase::Comun, true, completa.is_some() || app.galeria.tiene(sala, &e)).clicked() {
                         salvar = true;
                     }
                 });

@@ -6,6 +6,26 @@ use eframe::egui::{self, Color32, Response, RichText, Ui};
 use crate::foto::Tono;
 use crate::tema::{Paleta, con_opacidad, mezclar, tam};
 
+/// Una pantalla táctil, sin mouse (Android): lo que en escritorio aparece al pasar el mouse, ahí aparece al
+/// tocar, y lo que se toca es más grande (para el dedo).
+pub const TACTIL: bool = cfg!(target_os = "android");
+
+/// Hay un selector de archivos del sistema. En Android todavía no: sin él no se muestran los botones de
+/// abrir y guardar archivos (al lado de cada uno está su par por el portapapeles: "copy", pegar).
+pub const HAY_ARCHIVOS: bool = !cfg!(target_os = "android");
+
+/// Hay avisos del sistema. En Android todavía no: sin ellos no se muestran sus ajustes.
+pub const HAY_AVISOS: bool = !cfg!(target_os = "android");
+
+/// Lo que una ventana deja libre a los costados (puntos). En una pantalla angosta se le suma su margen de
+/// adentro, que si no la hace más ancha que la pantalla (en escritorio nunca llega a tanto).
+pub const COSTADOS: f32 = if TACTIL { 32.0 + 40.0 } else { 32.0 };
+
+/// El margen de adentro de un campo de texto: en una pantalla táctil, unos 40 puntos de alto en total.
+pub fn margen_campo() -> egui::Margin {
+    if TACTIL { egui::Margin::symmetric(12, 10) } else { egui::Margin::symmetric(10, 7) }
+}
+
 /// La paleta del tema que se ve (la deja `App::update` en la memoria de egui, una vez por cuadro).
 pub fn paleta(ui: &Ui) -> Paleta {
     ui.ctx().data(|d| d.get_temp::<Paleta>(egui::Id::new("paleta"))).unwrap_or_else(|| Paleta::de(&crate::tema::del_sistema(false)))
@@ -151,7 +171,13 @@ pub fn boton_de(ui: &mut Ui, t: &str, clase: Clase, chico: bool, habilitado: boo
     let rich = if clase == Clase::Principal { rich.strong() } else { rich };
     ui.scope(|ui| {
         let s = ui.spacing_mut();
-        s.button_padding = if chico { egui::vec2(10.0, 4.0) } else { egui::vec2(14.0, 6.0) };
+        s.button_padding = match (chico, TACTIL) {
+            (true, false) => egui::vec2(10.0, 4.0),
+            (false, false) => egui::vec2(14.0, 6.0),
+            // Para el dedo: unos 36 y 40 puntos de alto.
+            (true, true) => egui::vec2(12.0, 9.0),
+            (false, true) => egui::vec2(16.0, 10.0),
+        };
         if clase != Clase::Comun {
             let v = &mut ui.visuals_mut().widgets;
             let encima = match clase {
@@ -255,7 +281,7 @@ pub fn segmentos<T: PartialEq + Copy>(ui: &mut Ui, opciones: &[(&str, T)], valor
         ui.spacing_mut().item_spacing.x = separacion;
         for (texto, opcion) in opciones {
             let elegida = *valor == *opcion;
-            let (rect, r) = ui.allocate_exact_size(egui::vec2(ancho, 32.0), egui::Sense::click());
+            let (rect, r) = ui.allocate_exact_size(egui::vec2(ancho, if TACTIL { 40.0 } else { 32.0 }), egui::Sense::click());
             r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, elegida, *texto));
             let fondo = match (elegida, r.hovered()) {
                 (true, _) => p.acento,
@@ -313,7 +339,7 @@ pub fn entrada(ui: &mut Ui, valor: &mut String, pista: &str, contrasena: bool) -
             .hint_text(RichText::new(pista).color(p.tenue))
             .password(contrasena)
             .desired_width(f32::INFINITY)
-            .margin(egui::Margin::symmetric(10, 7))
+            .margin(margen_campo())
             .font(egui::FontId::proportional(tam::BASE)),
     );
     // El teclado de Android, de contraseña: sin sugerencias y sin aprender lo que se escribe.
@@ -341,7 +367,7 @@ pub fn area(ui: &mut Ui, rotulo_: Option<&str>, valor: &mut String, pista: &str,
                     .hint_text(RichText::new(pista).color(p.tenue))
                     .desired_rows(filas)
                     .desired_width(f32::INFINITY)
-                    .margin(egui::Margin::symmetric(10, 7))
+                    .margin(margen_campo())
                     .font(egui::FontId::proportional(tam::S)),
             )
         })
@@ -359,18 +385,30 @@ pub fn elegir<T: PartialEq + Clone>(ui: &mut Ui, id: &str, rotulo_: Option<&str>
     let actual = opciones.iter().find(|o| o.1 == *valor).map(|o| o.0.clone()).unwrap_or_default();
     let ancho = ui.available_width();
     let alto = ui.ctx().content_rect().height() * 0.6;
-    let r = egui::ComboBox::from_id_salt(id)
-        .selected_text(actual)
-        .width(ancho)
-        .height(alto)
-        .show_ui(ui, |ui| {
-            for (t, v) in opciones {
-                if ui.selectable_label(*valor == *v, t).clicked() {
-                    *valor = v.clone();
-                }
-            }
+    // Para el dedo, la lista y cada opción miden 40 puntos de alto.
+    let para_el_dedo = |ui: &mut Ui| {
+        if TACTIL {
+            ui.spacing_mut().interact_size.y = 40.0;
+        }
+    };
+    let r = ui
+        .scope(|ui| {
+            para_el_dedo(ui);
+            egui::ComboBox::from_id_salt(id)
+                .selected_text(actual)
+                .width(ancho)
+                .height(alto)
+                .show_ui(ui, |ui| {
+                    para_el_dedo(ui);
+                    for (t, v) in opciones {
+                        if ui.selectable_label(*valor == *v, t).clicked() {
+                            *valor = v.clone();
+                        }
+                    }
+                })
+                .response
         })
-        .response;
+        .inner;
     match l {
         Some(l) => r.labelled_by(l.id),
         None => {
@@ -413,7 +451,8 @@ pub fn caja_codigo(ui: &mut Ui, t: &str) -> Response {
         .inner_margin(egui::Margin::symmetric(12, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.add(egui::Label::new(RichText::new(t).monospace().size(tam::S).color(p.texto)).wrap().selectable(true))
+            // Con el mouse se selecciona; en una pantalla táctil se copia con su botón (arrastrar desplaza).
+            ui.add(egui::Label::new(RichText::new(t).monospace().size(tam::S).color(p.texto)).wrap().selectable(!TACTIL))
         })
         .inner
 }

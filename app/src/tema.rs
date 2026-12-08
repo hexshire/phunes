@@ -192,6 +192,10 @@ pub fn estilo(p: &Paleta, base: &egui::Style) -> egui::Style {
     s.spacing.window_margin = egui::Margin::same(20);
     s.spacing.menu_margin = egui::Margin::same(6);
     s.spacing.scroll = egui::style::ScrollStyle::floating();
+    // En el teléfono, los botones de egui (los de `comun` llevan los suyos) son más altos, para el dedo.
+    if cfg!(target_os = "android") {
+        s.spacing.button_padding = egui::vec2(16.0, 10.0);
+    }
     s.interaction.selectable_labels = false;
     s.visuals = visuales(p, &s.visuals);
     s

@@ -34,6 +34,7 @@ use crate::sonido::zumbido;
 use crate::tema::{Paleta, TemaActual, tam};
 
 pub use caja::Caja;
+pub(crate) use comun::TACTIL;
 #[cfg(target_os = "android")]
 pub(crate) use caja::CAJA;
 #[cfg(target_os = "android")]
@@ -143,6 +144,9 @@ pub(crate) struct Chat {
     pub relleno: f32,
     /// En una pantalla angosta (`principal::angosta`) se ve la sala elegida; si no, la lista.
     pub en_sala: bool,
+    /// En una pantalla táctil (`comun::TACTIL`): el mensaje tocado, con lo que se puede hacer con él abajo
+    /// (responder, marcar leído, copiar), en lugar de los botones que en escritorio salen al pasar el mouse.
+    pub tocado: Option<String>,
 }
 
 /// La app.
@@ -314,6 +318,8 @@ impl App {
     /// y, sin el foco, también el aviso del sistema.
     fn zumbar(&mut self, ctx: &egui::Context, z: AlZumbido) {
         self.sacudidas += 1;
+        #[cfg(target_os = "android")]
+        crate::android::vibrar();
         self.sacudida = Some((Instant::now(), (self.aparatos.quieto)()));
         ctx.request_repaint();
         if z.sonar {
@@ -604,7 +610,7 @@ impl eframe::App for App {
         self.dibujar_aviso(ctx);
         self.pintar_sacudida(ctx);
         #[cfg(target_os = "android")]
-        crate::android::despues(ctx);
+        crate::android::despues(self, ctx);
     }
 
     /// Android: el teclado, los bordes de la pantalla y "atrás" (`android::entrada`).

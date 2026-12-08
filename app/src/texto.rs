@@ -88,7 +88,9 @@ pub fn armar(ui: &egui::Ui, trozos: &[Trozo], color: Color32, tamano: f32, ancho
 
 /// Dibuja un texto armado (seleccionable, para copiarlo).
 pub fn dibujar(ui: &mut egui::Ui, a: Armado) -> egui::Response {
-    let r = ui.add(egui::Label::new(a.galley).selectable(true));
+    // Se puede seleccionar con el mouse. En una pantalla táctil no: arrastrar desplaza la lista y tocar
+    // elige el mensaje (copiarlo es una de sus acciones).
+    let r = ui.add(egui::Label::new(a.galley).selectable(!crate::ui::TACTIL));
     if let Some(n) = a.negrita {
         let corrido = r.rect.min + egui::vec2(0.6, 0.0);
         ui.painter().galley(corrido, n, Color32::TRANSPARENT);
@@ -122,7 +124,7 @@ pub fn bloque(ui: &mut egui::Ui, b: &Bloque, color: Color32) {
             egui::Frame::new().fill(con_opacidad(color, 0.08)).corner_radius(4).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
                 egui::ScrollArea::horizontal().id_salt(codigo).show(ui, |ui| {
                     let job = LayoutJob::simple_singleline(codigo.clone(), FontId::new(tamano * 0.9, FontFamily::Monospace), color);
-                    ui.add(egui::Label::new(job).selectable(true).extend());
+                    ui.add(egui::Label::new(job).selectable(!crate::ui::TACTIL).extend());
                 });
             });
         }

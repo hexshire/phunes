@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- El fondo del ícono: el degradé de app/recursos/icono.svg, de arriba abajo. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <gradient android:angle="270" android:endColor="#2257CC" android:startColor="#5E9BFA" />
+</shape>
