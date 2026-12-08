@@ -3,10 +3,14 @@
 # 1. La app de Rust (release) con cargo-ndk, como biblioteca (libphunes_app.so), para el ABI del aparato
 #    conectado: arm64-v8a (los teléfonos y el emulador de una Mac con Apple Silicon) o x86_64 (el emulador de
 #    una PC). PHUNES_ABIS="arm64-v8a x86_64" elige otros.
-# 2. La APK con Gradle (release, sin depurar), firmada con la clave de debug de esta máquina
-#    (~/.android/debug.keystore; Gradle la crea si falta). Queda en app/android/build/outputs/apk/release.
+# 2. La APK con Gradle (release, sin depurar), firmada con tu clave (ver abajo) o, si no tenés, con la de
+#    debug de esta máquina (~/.android/debug.keystore; Gradle la crea si falta). Queda en
+#    app/android/build/outputs/apk/release, también como phunes-<versión>.apk.
 # 3. adb install -r (con un solo aparato conectado; si hay más, ANDROID_SERIAL dice cuál).
-# `instalar.sh --solo-apk`: compila la APK y no instala nada (sin aparato: arm64-v8a).
+# `--solo-apk`: compila la APK y no instala nada (sin aparato: arm64-v8a).
+# `--crear-clave`: antes, crea tu clave (una vez): para pasarle la APK a otros. Va en
+#   ~/.config/phunes-android/firma.p12 (o PHUNES_CLAVE), con una contraseña que se pide cada vez (o
+#   PHUNES_CLAVE_CONTRASENA). Respaldala: sin ella, quien la instaló no puede actualizarla.
 set -euo pipefail
 
 ANDROID_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -20,15 +24,32 @@ falla() {
 }
 
 SOLO_APK=0
-case "${1:-}" in
-"") ;;
---solo-apk) SOLO_APK=1 ;;
--h | --help)
-    sed -n '2,10p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
-    exit 0
-    ;;
-*) falla "unknown argument: $1 (try --help)" ;;
-esac
+CREAR_CLAVE=0
+for arg in "$@"; do
+    case "$arg" in
+    --solo-apk) SOLO_APK=1 ;;
+    --crear-clave) CREAR_CLAVE=1 ;;
+    -h | --help)
+        cat <<'AYUDA'
+Builds Phunes for Android and installs it with adb on the connected phone or emulator.
+
+  app/android/instalar.sh [--solo-apk] [--crear-clave]
+
+  --solo-apk     only build the APK (app/android/build/outputs/apk/release/phunes-<version>.apk)
+  --crear-clave  first create your own signing key, once: to share the APK with others. It goes in
+                 ~/.config/phunes-android/firma.p12 (or PHUNES_CLAVE) and its password is asked on
+                 every build (or PHUNES_CLAVE_CONTRASENA). Back it up: without it, nobody who installed
+                 Phunes from you can update it. Without a key, this computer's debug key signs.
+
+  ANDROID_SERIAL   the device, when several are connected
+  PHUNES_ABIS      "arm64-v8a", "x86_64" or both (default: the connected device's)
+AYUDA
+        exit 0
+        ;;
+    *) falla "unknown argument: $arg (try --help)" ;;
+    esac
+done
+CLAVE="${PHUNES_CLAVE:-$HOME/.config/phunes-android/firma.p12}"
 
 VERSION="$(sed -n 's/^pub const VERSION_APP: &str = "\(.*\)";$/\1/p' "$RAIZ/cliente/src/motor.rs")"
 [ -n "$VERSION" ] || falla "cannot read VERSION_APP from cliente/src/motor.rs"
@@ -60,6 +81,72 @@ export ANDROID_NDK_HOME
 
 ADB="$ANDROID_HOME/platform-tools/adb"
 [ -x "$ADB" ] || ADB="$(command -v adb || true)"
+
+# ───────────── la clave ─────────────
+
+# Un JDK (keytool, apksigner): JAVA_HOME, el del sistema o el de Homebrew.
+buscar_jdk() {
+    local d
+    for d in "${JAVA_HOME:-}" "$( [ -x /usr/libexec/java_home ] && /usr/libexec/java_home 2>/dev/null )" \
+        /opt/homebrew/opt/openjdk/libexec/openjdk.jdk/Contents/Home /opt/homebrew/opt/openjdk@*/libexec/openjdk.jdk/Contents/Home \
+        /usr/local/opt/openjdk/libexec/openjdk.jdk/Contents/Home /usr/lib/jvm/default-java; do
+        if [ -n "$d" ] && "$d/bin/keytool" -help >/dev/null 2>&1; then
+            JDK="$d"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# La contraseña de la clave: la de PHUNES_CLAVE_CONTRASENA o, si no, se pide (sin mostrarla).
+pedir_contrasena() {
+    if [ -z "${PHUNES_CLAVE_CONTRASENA:-}" ]; then
+        [ -t 0 ] || falla "no terminal to ask the password of $CLAVE: set PHUNES_CLAVE_CONTRASENA"
+        read -r -s -p "Password of your signing key: " PHUNES_CLAVE_CONTRASENA
+        echo
+    fi
+    export PHUNES_CLAVE_CONTRASENA
+}
+
+crear_clave() {
+    [ -e "$CLAVE" ] && falla "there is already a key in $CLAVE: never replace it (whoever installed Phunes with it could not update)"
+    [ -t 0 ] || falla "--crear-clave asks for a password: run it in a terminal"
+    local otra
+    echo "Creating your signing key in $CLAVE."
+    echo "Pick a password (8 characters or more). Keep it, and back up the key file: without them nobody who"
+    echo "installed Phunes from you can update it."
+    read -r -s -p "New password: " PHUNES_CLAVE_CONTRASENA
+    echo
+    [ "${#PHUNES_CLAVE_CONTRASENA}" -ge 8 ] || falla "the password needs 8 characters or more"
+    read -r -s -p "Repeat it: " otra
+    echo
+    [ "$otra" = "$PHUNES_CLAVE_CONTRASENA" ] || falla "the passwords do not match"
+    export PHUNES_CLAVE_CONTRASENA
+    mkdir -p "$(dirname "$CLAVE")"
+    chmod 700 "$(dirname "$CLAVE")"
+    # Sin datos personales: el certificado dice solo "Phunes". RSA de 4096 bits, por unos 27 años.
+    "$JDK/bin/keytool" -genkeypair -keystore "$CLAVE" -storetype PKCS12 -storepass:env PHUNES_CLAVE_CONTRASENA \
+        -alias phunes -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=Phunes" >/dev/null 2>&1 ||
+        falla "keytool could not create the key"
+    chmod 600 "$CLAVE"
+    echo "Done: your key is in $CLAVE. Back it up now (with its password, in a safe place)."
+}
+
+if [ "$CREAR_CLAVE" = 1 ] || [ -f "$CLAVE" ]; then
+    buscar_jdk || falla "no JDK found (keytool): install one, 17 or newer, or set JAVA_HOME"
+fi
+[ "$CREAR_CLAVE" = 1 ] && crear_clave
+if [ -f "$CLAVE" ]; then
+    pedir_contrasena
+    # Antes de compilar: una contraseña equivocada fallaría recién al firmar.
+    "$JDK/bin/keytool" -list -keystore "$CLAVE" -storetype PKCS12 -storepass:env PHUNES_CLAVE_CONTRASENA >/dev/null 2>&1 ||
+        falla "wrong password for $CLAVE"
+    export PHUNES_CLAVE="$CLAVE"
+    FIRMA="your key ($CLAVE)"
+else
+    unset PHUNES_CLAVE
+    FIRMA="this computer's debug key (to share the APK with others, make your own: --crear-clave)"
+fi
 
 # ───────────── el aparato ─────────────
 
@@ -109,13 +196,24 @@ done
 
 # ───────────── la APK ─────────────
 
-echo "Packaging the APK (Gradle)..."
+echo "Packaging the APK (Gradle), signed with $FIRMA..."
 (cd "$ANDROID_DIR" && gradle --console=plain --quiet assembleRelease)
 APK="$ANDROID_DIR/build/outputs/apk/release/phunes-release.apk"
 [ -f "$APK" ] || falla "the build did not leave $APK"
+# La misma, con la versión en el nombre (la que se pasa).
+cp "$APK" "$ANDROID_DIR/build/outputs/apk/release/phunes-$VERSION.apk"
+APK="$ANDROID_DIR/build/outputs/apk/release/phunes-$VERSION.apk"
 
 if [ "$SOLO_APK" = 1 ]; then
-    echo "Done: $APK (Phunes $VERSION, $PHUNES_ABIS). Install it with: adb install -r \"$APK\""
+    echo "Done: $APK (Phunes $VERSION, $PHUNES_ABIS)."
+    echo "  SHA-256 of the file: $(shasum -a 256 "$APK" | cut -d' ' -f1)"
+    # La huella del certificado: la misma en cada versión firmada con la misma clave.
+    if [ -n "${JDK:-}" ] || buscar_jdk; then
+        firmante="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -1)"
+        [ -n "$firmante" ] && JAVA_HOME="$JDK" "$firmante" verify --print-certs "$APK" 2>/dev/null |
+            sed -n 's/^Signer #1 certificate SHA-256 digest: /  SHA-256 of the signing certificate: /p'
+    fi
+    echo "Install it with: adb install -r \"$APK\""
     exit 0
 fi
 

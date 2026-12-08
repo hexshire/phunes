@@ -597,8 +597,9 @@ Linux, and the Linux install and runtime packages above are untested. Windows is
 
 ## Android (prototype)
 
-The same app, packaged as an APK that you build from this repository and sign with your own local key.
-There is no store listing and no official APK: install only one you built yourself.
+The same app, packaged as an APK that you build from this repository and sign with your own key. There
+is no store listing and no official APK: install one you built yourself, or one from someone you trust
+(check its SHA-256 with them).
 
 **Requirements** (on the computer that builds it):
 
@@ -622,14 +623,27 @@ There is no store listing and no official APK: install only one you built yourse
 
 **Build and install**: run [`app/android/instalar.sh`](app/android/instalar.sh). It builds the Rust app
 (release) with cargo-ndk for the connected device's ABI (arm64-v8a, or x86_64 on a PC emulator), packages
-the APK with Gradle, signs it with this computer's debug key (`~/.android/debug.keystore`, created if
-missing) and installs it with `adb install -r`. `--solo-apk` only builds it, into
-`app/android/build/outputs/apk/release/phunes-release.apk`; `PHUNES_ABIS="arm64-v8a x86_64"` builds for
-both; `ANDROID_SERIAL` picks the device when several are connected.
+the APK with Gradle, signs it (see below) and installs it with `adb install -r`. `--solo-apk` only builds
+it, into `app/android/build/outputs/apk/release/phunes-<version>.apk`; `PHUNES_ABIS="arm64-v8a x86_64"`
+builds for both; `ANDROID_SERIAL` picks the device when several are connected.
+
+**Signing**: without a key of your own, the APK is signed with this computer's debug key
+(`~/.android/debug.keystore`, created if missing): fine for your own phone. To give the APK to other
+people, make your own key first, once: `app/android/instalar.sh --crear-clave --solo-apk`. It asks for a
+password and keeps the key in `~/.config/phunes-android/firma.p12` (or `PHUNES_CLAVE`); from then on every
+build signs with it and asks for its password (or takes `PHUNES_CLAVE_CONTRASENA`). **Back up the key
+file and its password**: whoever installed Phunes from you can only update it with an APK signed by the
+same key. The key is RSA 4096 with nothing personal in it (its certificate says only `CN=Phunes`), and the
+APK carries the v3 signature, which lets a key be rotated later (Android 9 or newer).
+
+**Sharing the APK**: with `--solo-apk` the script prints the APK's SHA-256 and its signing certificate's.
+Send the APK, and the file's SHA-256 over another channel, so the other person can check it. To install it
+they allow their file or messaging app to install unknown apps; Play Protect may warn that it does not know
+the developer. It runs on arm64 phones with Android 8.0 or newer.
 
 **Updating**: `git pull` and the script again, on the same computer. An update must be signed with the same
-key: from another computer (another key) Android refuses it, and uninstalling deletes the store, so export
-a backup first (**settings**).
+key: with another key (another computer, or switching from the debug key to your own) Android refuses it,
+and uninstalling deletes the store, so export a backup first (**settings**).
 
 **What changes on a phone**:
 
