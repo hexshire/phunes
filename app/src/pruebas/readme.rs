@@ -1,7 +1,7 @@
-//! Las fotos del README (`docs/img/`, con los mismos nombres, achicadas a la mitad): una sala con charla de
-//! mentira (Bea y Cata), un canal de Ana y una sala propia, en los temas claro, oscuro y classic, la ventana
-//! de la sala y el canal visto por quien lee. Sin `PHUNES_FOTOS` recorre lo mismo como prueba (también el
-//! visor). Todo en inglés: es lo que se publica.
+//! Las fotos del README y de la documentación (`docs/img/`, con los mismos nombres, achicadas a la mitad):
+//! una sala con charla de mentira (Bea y Cata), un canal de Ana y una sala propia, en los temas claro,
+//! oscuro y classic, la ventana de la sala y el canal visto por quien lee. Sin `PHUNES_FOTOS` recorre lo
+//! mismo como prueba (también el visor). Todo en inglés: es lo que se publica.
 
 use std::cell::RefCell;
 use std::collections::HashMap;

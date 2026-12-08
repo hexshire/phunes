@@ -366,12 +366,13 @@ mod pruebas {
         assert!(es_de_fabrica(SISTEMA) && !es_de_fabrica("ocean"));
     }
 
-    /// El ejemplo del README es un tema que entra, con todos los colores en el orden de `COLORES`.
+    /// El ejemplo de la documentación (`docs/themes.md`) es un tema que entra, con todos los colores en el
+    /// orden de `COLORES`.
     #[test]
-    fn el_ejemplo_del_readme() {
-        let readme = include_str!("../../README.md");
-        let desde = readme.find("## Themes").unwrap();
-        let bloque = &readme[desde..];
+    fn el_ejemplo_de_la_documentacion() {
+        let pagina = include_str!("../../docs/themes.md");
+        let desde = pagina.find("## Format").unwrap();
+        let bloque = &pagina[desde..];
         let (i, j) = (bloque.find("```json\n").unwrap() + 8, bloque.find("\n```\n").unwrap());
         let t = leer(&bloque[i..j]).unwrap();
         assert_eq!((t.nombre.as_str(), t.fuente, t.radio), ("ocean", Fuente::Mono, 6));

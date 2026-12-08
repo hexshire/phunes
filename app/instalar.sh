@@ -5,7 +5,7 @@
 #   para que los .phunes se abran con él.
 # - Linux: el binario en ~/.local/bin/phunes; el .desktop, el ícono y el tipo MIME de los .phunes en
 #   ~/.local/share (o $XDG_DATA_HOME).
-# Windows: sin script (ver el README).
+# Windows: sin script (ver docs/install.md).
 set -euo pipefail
 
 RAIZ="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -195,5 +195,5 @@ EOF
 case "$(uname -s)" in
 Darwin) instalar_macos ;;
 Linux) instalar_linux ;;
-*) falla "this script installs on macOS and Linux; on Windows, see the README (cargo build --release -p phunes-app)" ;;
+*) falla "this script installs on macOS and Linux; on Windows, see docs/install.md (cargo build --release -p phunes-app)" ;;
 esac

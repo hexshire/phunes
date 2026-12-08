@@ -323,7 +323,7 @@ fn serve_sin_contrasena_no_arranca() {
     }
     let carpeta = std::env::temp_dir().join(format!("phunes-mcp-sin-contrasena-{}", std::process::id()));
     let r = esperar(crate::comandos::correr(crate::comandos::Comando::Servir, Some(carpeta.to_string_lossy().into_owned())));
-    assert_eq!(r.unwrap_err(), "PHUNES_MCP_PASSWORD is not set: put the store password in the MCP server's environment (see the README)");
+    assert_eq!(r.unwrap_err(), "PHUNES_MCP_PASSWORD is not set: put the store password in the MCP server's environment (see docs/mcp.md)");
     // Ni tocó la carpeta.
     assert!(!carpeta.exists());
 }

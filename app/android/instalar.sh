@@ -69,7 +69,7 @@ if [ -z "${ANDROID_HOME:-}" ]; then
         ANDROID_HOME="$HOME/Android/Sdk"
     fi
 fi
-[ -d "$ANDROID_HOME/platforms" ] || falla "no Android SDK in $ANDROID_HOME: install it (see the README, Android) or set ANDROID_HOME"
+[ -d "$ANDROID_HOME/platforms" ] || falla "no Android SDK in $ANDROID_HOME: install it (see docs/android.md) or set ANDROID_HOME"
 export ANDROID_HOME
 
 if [ -z "${ANDROID_NDK_HOME:-}" ]; then

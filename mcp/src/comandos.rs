@@ -155,7 +155,7 @@ pub async fn correr(comando: Comando, dir: Option<String>) -> Result<(), String>
     let carpeta = guardado::carpeta(dir.as_deref())?;
     // `serve` sin la contraseña no arranca: no hay a quién preguntarle.
     if comando == Comando::Servir && guardado::contrasena_del_entorno(VARIABLE_CONTRASENA).is_none() {
-        return Err(format!("{VARIABLE_CONTRASENA} is not set: put the store password in the MCP server's environment (see the README)"));
+        return Err(format!("{VARIABLE_CONTRASENA} is not set: put the store password in the MCP server's environment (see docs/mcp.md)"));
     }
     let _candado = guardado::candado(&carpeta)?;
     guardado::preparar(&carpeta)?;

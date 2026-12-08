@@ -184,7 +184,7 @@ The header shows how it is going: a green dot with the latest block when all is 
 
 Phunes follows your system's light or dark look until you pick a theme in **settings → theme**: `light`, `dark`, `classic` (the green terminal look) or one you imported.
 
-A theme is a small JSON file. `import` takes a file or pasted text, `export` and `copy` give the JSON of the theme you see, and `delete` removes an imported one. Imported themes travel in your backup. The format is in the README at github.com/hexshire/phunes, under Themes.
+A theme is a small JSON file. `import` takes a file or pasted text, `export` and `copy` give the JSON of the theme you see, and `delete` removes an imported one. Imported themes travel in your backup. The format is in `docs/themes.md` at github.com/hexshire/phunes.
 
 ## Updates
 
@@ -192,7 +192,7 @@ Phunes never updates itself and does not announce new versions: check the reposi
 
 ## Using Phunes from an AI assistant
 
-`phunes-mcp` lets an AI assistant (Claude Code, Claude Desktop or any MCP client) list your rooms, read them, wait for messages and send. It runs on your computer, with its own encrypted store and its own agent wallet. You set it up in a terminal, never through the assistant: the README explains how.
+`phunes-mcp` lets an AI assistant (Claude Code, Claude Desktop or any MCP client) list your rooms, read them, wait for messages and send. It runs on your computer, with its own encrypted store and its own agent wallet. You set it up in a terminal, never through the assistant: `docs/mcp.md` in the repository explains how.
 
 Whatever the assistant reads goes to the company that runs the model, in clear. Room messages can also try to talk the assistant into things. Keep little in the agent wallet: it can only pay for messages, with a cap per session.
 
