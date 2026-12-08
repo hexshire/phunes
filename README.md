@@ -7,8 +7,11 @@
 
 <h1 align="center">Phunes</h1>
 
+<h3 align="center">No Cold Messages.</h3>
+
 <p align="center">
-  <b>End-to-end encrypted chat where every message is a blockchain transaction.</b><br>
+  Only people you let in can write to you.<br>
+  End-to-end encrypted chat where every message is a blockchain transaction.<br>
   No servers. No accounts. No contract. Nothing hosted.
 </p>
 
@@ -42,6 +45,10 @@ and an [Android prototype](#android-prototype) of the same app. You build them f
 
 ## Features
 
+- **No cold messages**: nobody can write to you unless you let them in. A room needs its invite, a channel
+  only takes its authors, and a 1:1 chat needs both people to add each other. There is no directory, phone
+  number or username to find you by, and anything else sent to a room's address is dropped unread. (Anyone
+  can still send coins to your wallet's address: that is the chain, not a message.)
 - **Rooms, channels and 1:1 chats** on any EVM chain: Base, Optimism, Arbitrum One, Gnosis, Polygon, Ethereum
   and the Base Sepolia and Sepolia test chains are built in; add any other with its chain id and a node.
 - **1:1 chats** need no invite: you start one with the other person's wallet address, and only those two
