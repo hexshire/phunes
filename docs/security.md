@@ -80,6 +80,30 @@ many parts they took.
 A message stays on the chain, encrypted, for good; **delete room** only removes the room from your device.
 Whoever gets the room key later, from an invite or a backup, can read everything from that key on.
 
+## A record nobody can alter, and no deniability
+
+Every message is a transaction signed by its sender's wallet, in a block, in order, and it never changes.
+In a room or a channel the key is also tied to the address: the certificate signed by the creator carries
+a fingerprint of the key, and the address follows from the creator's key. So anyone holding the key can
+show a third party what was really said. The third party reads the frames from the chain themselves, checks
+the key against the certificate, and sees which wallet signed each one and in which block. Nobody can edit a
+message or show a fake key, and leaving messages out shows, since every transaction to the address is
+public.
+
+- **It proves which wallet sent a message, not which person.** Names never travel.
+- **Showing one message opens the whole segment.** There is one message key per segment (until the next
+  move or key change). Phunes has no button for it: today you share the invite, which in a room also lets
+  them write.
+- **In a 1:1 chat nothing public fixes the key**: it comes from the two wallets. Either side can still show
+  it, and a frame the other wallet sent opens only under the real key. Only the sender of a frame, on
+  purpose, could make it read two ways under two keys, since XChaCha20-Poly1305 does not commit to its
+  key; in rooms and channels the creator's certificate rules that out.
+
+> [!WARNING]
+> **There is no deniability.** Some messengers make sure nobody can prove to a third party what you said.
+> In Phunes anyone in the room can, and so can anyone who gets the key later (a forwarded invite, a backup,
+> a lost device), for as long as the chain exists. Write as if it could be shown.
+
 ## Where it comes from
 
 This repository, `https://github.com/hexshire/phunes`, is the only official source of Phunes. There are no

@@ -5,6 +5,7 @@
 - [What can people see on the chain?](#what-can-people-see-on-the-chain)
 - [Why does each message cost gas, and how much?](#why-does-each-message-cost-gas-and-how-much)
 - [Can a message be deleted?](#can-a-message-be-deleted)
+- [Can someone prove what I said?](#can-someone-prove-what-i-said)
 - [What if a node lies or is down?](#what-if-a-node-lies-or-is-down)
 - [Can a reader post in a channel?](#can-a-reader-post-in-a-channel)
 - [Who can read a 1:1 chat?](#who-can-read-a-11-chat)
@@ -48,6 +49,13 @@ texts go compressed and cost less. See [Costs](costs.md).
 
 No. It is a transaction on a public chain and stays there, encrypted, for good. `delete room` only removes
 the room from your device.
+
+## Can someone prove what I said?
+
+Yes. Anyone in the room can show a third party what was said and which wallet said it, and the third party
+can check it against the chain without trusting them. So can anyone who gets the room key later. Nobody can
+alter a message, and there is no deniability. See
+[Security](security.md#a-record-nobody-can-alter-and-no-deniability).
 
 ## What if a node lies or is down?
 

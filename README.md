@@ -41,6 +41,9 @@ can take part in your rooms. You build it from this repository.
 - **1:1 chats with a post-quantum key** (secp256k1 ECDH plus FrodoKEM-976): you only need the other
   person's wallet address.
 - **End-to-end encrypted** with XChaCha20-Poly1305; nodes and the chain see only padded ciphertext.
+- **A record nobody can alter**: every message is signed by its wallet and stays on the chain, in order.
+  Anyone in a room can show a third party what was really said, and they can check it against the chain
+  themselves. The flip side: nothing you write can be denied later.
 - **Text with Markdown, images and voice notes**, plus replies, read marks and nudges.
 - **The creator controls the room**: move it to another chain, change its key, remove someone.
 - **Your own wallets**, an **encrypted backup**, and **themes**.
@@ -88,6 +91,7 @@ More in [Using Phunes](docs/guide.md), or in the app: **settings → help**.
 - **Public**: which wallets send to a room's address, when, how often and roughly how big.
 - **The invite is the key**, and there is no forward secrecy.
 - **Nothing can be deleted** from the chain.
+- **No deniability**: anyone with the key can prove what you wrote, for good.
 - **No security audit**: well-studied cryptography, none of it made up here, but treat it as experimental.
 
 The full list: [Security](docs/security.md).
